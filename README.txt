@@ -37,14 +37,18 @@ and FFmpeg (converts the audio). If either is missing, the app opens
                missing, the button installs it first (or links to
                python.org; tick "Add python.exe to PATH" when installing).
   * FFmpeg  -> click Download.
-  * Deno    -> optional. Click Download if many songs fail to download.
+  * Deno    -> click Download. Strongly recommended: without it YouTube
+               often refuses downloads ("YT-DLP download error").
 
-The two dots at the top right turn green when everything is ready.
+The dots at the top right turn green when everything is ready.
 
 Prefer doing it by hand?
-  Windows:  pip install spotdl      then   spotdl --download-ffmpeg
-  Linux:    pipx install spotdl     then   sudo apt install ffmpeg
-            (or: spotdl --download-ffmpeg)
+  Windows:  pip install spotdl
+            spotdl --download-ffmpeg
+            spotdl --download-deno
+  Linux:    pipx install spotdl
+            spotdl --download-ffmpeg     (or: sudo apt install ffmpeg)
+            spotdl --download-deno
 
 
 3. SYNC A DRIVE
@@ -93,8 +97,10 @@ Settings stay on this computer. Each drive keeps its own playlist list in
   Some MP3 players only appear as a "device" (MTP) without a drive letter;
   those can't be written to directly. Set the player to "USB storage" /
   "MSC" mode, or copy from a folder on your computer.
-* Lots of songs fail: update spotDL (Setup & tools -> Update), install
-  Deno, and add your own Spotify keys in Settings.
+* "YT-DLP download error": install Deno (Setup & tools), and update
+  spotDL there too. If it persists, add a YouTube Music cookies file in
+  Settings.
+* Syncs stall on "rate/request limit": add your own Spotify keys in Settings.
 * Each playlist folder holds .sync.spotdl (sync state) and maybe
   .removed_tracks.json. Leave them there; deleting them makes that
   playlist start over.

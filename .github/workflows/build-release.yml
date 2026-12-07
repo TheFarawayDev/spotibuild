@@ -106,6 +106,7 @@ jobs:
         run: |
           python -m pip install spotdl
           echo n | spotdl --download-ffmpeg || true
+          echo n | spotdl --download-deno || true
           ./dist/${{ matrix.binary }} --check --no-color
 
       - name: Upload app
@@ -132,6 +133,7 @@ jobs:
           mkdir live && cd live
           spotdl download "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT" --format mp3 --simple-tui
           ls -la
+          ls *.mp3
 
   bundle:
     name: Package MusicDriveSync-Bundle.zip
