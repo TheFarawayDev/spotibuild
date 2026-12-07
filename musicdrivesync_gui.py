@@ -100,6 +100,22 @@ def dark_title_bar(win: tk.Misc) -> None:
         pass
 
 
+def work_area(root: tk.Tk) -> tuple[int, int, int, int]:
+    """Usable screen area (x, y, width, height), leaving out the taskbar."""
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            rect = wintypes.RECT()
+            if ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(rect), 0):  # SPI_GETWORKAREA
+                return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+        except Exception:
+            pass
+        return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight() - 48
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight() - 64  # panels/docks
+
+
 def open_path(path: Path) -> None:
     try:
         if IS_WINDOWS:
@@ -877,10 +893,14 @@ class App:
         root.iconphoto(True, self.icon)
         root.title(core.APP_NAME)
         px = self.st.px
-        width = min(px(1060), root.winfo_screenwidth() - 40)
-        height = min(px(800), root.winfo_screenheight() - 80)
-        root.geometry(f"{width}x{height}")
-        root.minsize(px(820), px(580))
+        x0, y0, work_w, work_h = work_area(root)
+        title_bar = px(40)
+        width = min(px(1060), work_w - px(24))
+        height = min(px(800), work_h - title_bar - px(12))
+        x = x0 + max(0, (work_w - width) // 2)
+        y = y0 + max(0, (work_h - height - title_bar) // 2)
+        root.geometry(f"{width}x{height}+{x}+{y}")
+        root.minsize(min(px(780), width), min(px(540), height))
 
         self.queue: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self.settings = core.AppSettings.load()
@@ -1055,7 +1075,7 @@ class App:
         self.tree.bind("<Button-3>", self.context_menu)
         self.tree.bind("<Delete>", lambda e: self.remove_selected())
         self.empty = tk.Label(table, bg=T.surface, fg=T.muted, font=st.f_body, justify="center")
-        split.add(pl_card, minsize=px(200), stretch="always")
+        split.add(pl_card, minsize=px(140), stretch="always")
 
         log_card = card(split, st)
         lt = tk.Frame(log_card, bg=T.surface, padx=px(16), pady=px(10))
@@ -1076,7 +1096,7 @@ class App:
             self.text.tag_configure(tag, foreground=color)
         self.text.tag_configure("header", foreground=T.text, font=(st.f_mono[0], st.f_mono[1], "bold"),
                                 spacing1=px(8))
-        split.add(log_card, minsize=px(120), stretch="always")
+        split.add(log_card, minsize=px(80), stretch="always")
         self.split = split
         r.after(200, lambda: split.sash_place(0, 0, int(split.winfo_height() * 0.58)))
 
