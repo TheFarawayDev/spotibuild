@@ -58,7 +58,7 @@ from typing import Callable, Iterable, Optional
 
 APP_NAME = "MusicDriveSync"
 APP_AUTHOR = "TheFarawayDev"
-VERSION = "1.1.0"  # the release workflow stamps this from the git tag
+VERSION = "1.1.1"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root)
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -529,8 +529,17 @@ def check_prerequisites(interactive: bool) -> Optional[Tools]:
         if not ffmpeg:
             ffmpeg_install_hint()
 
-    if spotdl_cmd and ffmpeg and not find_deno():
-        info("Optional: 'spotdl --download-deno' helps with songs YouTube blocks.")
+    deno = find_deno()
+    if deno:
+        ok(f"Deno found ({deno})")
+    elif spotdl_cmd:
+        warn("Deno not found. YouTube often refuses downloads without it.")
+        if interactive and ask_yes_no("Let spotDL download Deno now? (recommended)", True):
+            run_tool(spotdl_cmd + ["--download-deno"], lambda line: print(f"    {line}"))
+            if find_deno():
+                ok("Deno installed.")
+        else:
+            info("Install it any time with:  spotdl --download-deno")
 
     if spotdl_cmd and ffmpeg:
         return Tools(spotdl_cmd, version, ffmpeg)
@@ -1400,7 +1409,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     batch = bool(args.sync_all or args.add)  # run-and-exit mode
-    tools = check_prerequisites(interactive=not batch)
+    tools = check_prerequisites(interactive=not (batch or args.check))
     if args.check:
         return 0 if tools else 1
     if not tools:

@@ -639,7 +639,7 @@ class ToolsDialog(Dialog):
         self.widgets = {}
         for key, name, desc in (("spotdl", "spotDL", "Finds each song and downloads it. Required."),
                                 ("ffmpeg", "FFmpeg", "Converts audio to your format. Required."),
-                                ("deno", "Deno", "Helps with songs YouTube blocks. Optional.")):
+                                ("deno", "Deno", "Gets downloads past YouTube's checks. Strongly recommended.")):
             row = tk.Frame(self.rows, bg=T.surface2, padx=px(12), pady=px(10),
                            highlightthickness=1, highlightbackground=T.border)
             row.pack(fill="x", pady=(0, px(8)))
@@ -730,12 +730,13 @@ class ToolsDialog(Dialog):
 
         deno = status["deno"]
         if deno:
-            set_row("deno", True, deno, optional=True)
+            set_row("deno", True, deno)
         elif spotdl_cmd:
-            set_row("deno", False, "Not installed. Recommended if downloads often fail.", "Download",
+            set_row("deno", False, "Not installed. Without it, YouTube often refuses downloads.", "Download",
                     lambda: self.run(spotdl_cmd + ["--download-deno"], "Downloading Deno"), optional=True)
+            self.widgets["deno"][0].configure(fg=T.warn)
         else:
-            set_row("deno", False, "Optional. Available after spotDL is installed.", "Download", optional=True)
+            set_row("deno", False, "Recommended. Available after spotDL is installed.", "Download", optional=True)
 
     def run(self, cmd: Optional[list[str]], title: str):
         if not cmd or self.busy:
@@ -779,6 +780,7 @@ class GuiUI:
         self.proc: Optional[subprocess.Popen] = None
         self.index, self.count = 0, 1
         self.skipped = 0
+        self.hinted = False
 
     def _log(self, text: str, tag: str) -> None:
         self.app.post(lambda: self.app.log(text, tag))
@@ -819,6 +821,9 @@ class GuiUI:
             self._log(line, "warn")
         elif kind == "error":
             self._log(line, "err")
+            if "YT-DLP download error" in line and not self.app.tool_status.get("deno") and not self.hinted:
+                self.hinted = True
+                self._log("! Tip: install Deno in Setup & tools; it fixes most YouTube download errors.", "warn")
         else:
             self._log(line, "faint")
 
@@ -963,9 +968,13 @@ class App:
         chips.pack(side="right", padx=(0, px(10)))
         self.chip_spotdl = Chip(chips, st, "spotDL")
         self.chip_ffmpeg = Chip(chips, st, "FFmpeg")
+        self.chip_deno = Chip(chips, st, "Deno")
         self.chip_spotdl.pack(side="left", padx=(0, px(6)))
-        self.chip_ffmpeg.pack(side="left")
-        for chip in (self.chip_spotdl, self.chip_ffmpeg):
+        self.chip_ffmpeg.pack(side="left", padx=(0, px(6)))
+        self.chip_deno.pack(side="left")
+        for chip in (self.chip_spotdl, self.chip_ffmpeg, self.chip_deno):
+            Tooltip(chip, "Green: ready.  Red: missing (required).  Amber: missing (recommended).  "
+                          "Click to open Setup & tools.", st)
             for w in (chip, chip.dot, chip.text):
                 w.bind("<Button-1>", lambda e: self.open_tools())
                 w.configure(cursor="hand2")
@@ -1188,10 +1197,12 @@ class App:
             self.tool_status = status
             self.tools = (core.Tools(status["spotdl"], status["spotdl_version"], status["ffmpeg"])
                           if status["spotdl"] and status["ffmpeg"] else None)
-            self.chip_spotdl.set(f"spotDL {status['spotdl_version']}" if status["spotdl"] else "spotDL missing",
+            self.chip_spotdl.set(f"spotDL {status['spotdl_version']}" if status["spotdl"] else "spotDL",
                                  T.accent if status["spotdl"] else T.danger)
-            self.chip_ffmpeg.set("FFmpeg" if status["ffmpeg"] else "FFmpeg missing",
+            self.chip_ffmpeg.set("FFmpeg",
                                  T.accent if status["ffmpeg"] else T.danger)
+            self.chip_deno.set("Deno",
+                               T.accent if status["deno"] else T.warn)
             self.update_buttons()
             if callback:
                 callback(status)
@@ -1204,7 +1215,8 @@ class App:
         if self.tools:
             self.log(f"spotDL {status['spotdl_version']} and FFmpeg are ready.", "ok")
             if not status["deno"]:
-                self.log("Tip: installing Deno (Setup & tools) helps with songs YouTube blocks.", "faint")
+                self.log("! Deno isn't installed. YouTube often blocks downloads without it; "
+                         "click Setup & tools → Deno → Download.", "warn")
         else:
             missing = [n for n, k in (("spotDL", "spotdl"), ("FFmpeg", "ffmpeg")) if not status[k]]
             self.log(f"! Missing: {', '.join(missing)}. Open Setup & tools to install.", "warn")

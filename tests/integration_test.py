@@ -39,7 +39,7 @@ def main() -> int:
     env.pop("DISPLAY", None)  # never open a window during this test
 
     def run(*args, expect=0):
-        result = subprocess.run(base + list(args) + ["--no-color"], env=env, capture_output=True,
+        result = subprocess.run(base + list(args) + ["--no-color"], env=env, capture_output=True, stdin=subprocess.DEVNULL,
                                 text=True, encoding="utf-8", errors="replace", timeout=300)
         out = (result.stdout or "") + (result.stderr or "")
         if result.returncode != expect:
