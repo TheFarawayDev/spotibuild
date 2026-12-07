@@ -1,0 +1,175 @@
+# Tests MusicDriveSync, builds it for Windows and Linux with PyInstaller,
+# checks the built apps really start, and packages MusicDriveSync-Bundle.zip.
+#
+#   push to main / pull request  -> test + build + bundle (zip on the run page)
+#   push a tag like v1.2.0       -> same, and the zip is attached to a GitHub Release
+#   "Run workflow" button        -> same as a push
+
+name: Build release bundle
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to create the GitHub Release on tag pushes
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Engine tests (sync logic, output parsing, clean-up)
+        run: python tests/test_engine.py
+
+      - name: Command-line tests (add, sync, keep, prune)
+        run: python tests/integration_test.py
+
+      - name: Window test (Windows)
+        if: runner.os == 'Windows'
+        run: python tests/gui_test.py
+
+      - name: Window test (Linux, virtual display)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q xvfb
+          xvfb-run -a python tests/gui_test.py
+
+  build:
+    name: Build (${{ matrix.os }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            binary: MusicDriveSync.exe
+            artifact: bin-windows
+          # A Linux binary runs on distros with a glibc at least as new as the
+          # build machine's; use an older runner (e.g. ubuntu-22.04) for wider reach.
+          - os: ubuntu-latest
+            binary: MusicDriveSync
+            artifact: bin-linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Stamp version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          sed -i.bak "s/^VERSION = .*/VERSION = \"${GITHUB_REF_NAME#v}\"/" playlist_drive_sync.py
+          grep '^VERSION' playlist_drive_sync.py
+
+      - name: Install build tools
+        run: python -m pip install --upgrade pip -r requirements-build.txt
+
+      # spotDL and FFmpeg are not bundled: the app runs them as separate
+      # programs, and its Setup & tools screen installs them for the user.
+      - name: Build standalone app
+        run: >
+          pyinstaller --onefile --windowed --clean --noconfirm
+          --name MusicDriveSync --icon assets/icon.ico
+          playlist_drive_sync.py
+
+      - name: Built app passes the command-line tests
+        run: python tests/integration_test.py dist/${{ matrix.binary }}
+
+      - name: Window opens and screenshots (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/screenshot_windows.ps1 dist\MusicDriveSync.exe
+
+      - name: Window opens and screenshots (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q xvfb
+          tests/screenshot_linux.sh dist/MusicDriveSync
+
+      - name: Built app finds a real spotDL + FFmpeg install
+        shell: bash
+        run: |
+          python -m pip install spotdl
+          echo n | spotdl --download-ffmpeg || true
+          ./dist/${{ matrix.binary }} --check --no-color
+
+      - name: Upload app
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.binary }}
+          if-no-files-found: error
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-${{ runner.os }}
+          path: screenshots/
+          if-no-files-found: ignore
+
+      # Informational only: YouTube sometimes blocks cloud machines.
+      - name: Live download test with spotDL (best effort)
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          mkdir live && cd live
+          spotdl download "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT" --format mp3 --simple-tui
+          ls -la
+
+  bundle:
+    name: Package MusicDriveSync-Bundle.zip
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download apps
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: artifacts
+
+      - name: Assemble bundle
+        run: |
+          set -euo pipefail
+          B=bundle/MusicDriveSync
+          mkdir -p "$B/Windows" "$B/Linux"
+          cp artifacts/bin-windows/MusicDriveSync.exe "$B/Windows/"
+          cp artifacts/bin-linux/MusicDriveSync "$B/Linux/"
+          cp packaging/linux/install.sh "$B/Linux/"
+          cp assets/icon.png "$B/Linux/musicdrivesync.png"
+          chmod +x "$B/Linux/MusicDriveSync" "$B/Linux/install.sh"   # artifacts drop the exec bit
+          cp README.txt "$B/"
+          (cd bundle && zip -r -9 ../MusicDriveSync-Bundle.zip MusicDriveSync)
+          unzip -l MusicDriveSync-Bundle.zip
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusicDriveSync-Bundle
+          path: MusicDriveSync-Bundle.zip
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: MusicDriveSync-Bundle.zip
+          generate_release_notes: true
