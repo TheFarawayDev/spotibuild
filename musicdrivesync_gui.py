@@ -1,10 +1,9 @@
 """
-MusicDriveSync desktop window (Windows + Linux), by TheFarawayDev.
+MusicDriveSync desktop window (Windows, macOS, Linux, Chromebook), by TheFarawayDev.
 
-A Tk/ttk interface on top of the sync engine in playlist_drive_sync.py.
-Everything slow (tool checks, drive scans, spotDL, installers) runs on a
-background thread; the window only ever touches widgets on the Tk thread,
-via App.post().
+A Spotify-style interface on top of the sync engine in playlist_drive_sync.py.
+Everything slow (tool checks, drive scans, spotDL, installers, cover art) runs on a
+background thread; widgets are only touched on the Tk thread, via App.post().
 """
 
 from __future__ import annotations
@@ -25,40 +24,26 @@ from tkinter import font as tkfont
 from typing import Callable, Optional
 
 import playlist_drive_sync as core
+import musicdrivesync_widgets as wg
 from musicdrivesync_icon import ICON_28, ICON_64
+from musicdrivesync_widgets import (F, T, Dot, Dropdown, InputBox, PillButton, ProgressLine, RadioGroup,
+                                    Rounded, Tabs, Toggle, blend, draw_round, icon_chevron, icon_dots,
+                                    icon_download, icon_folder, icon_open, icon_plus, icon_search,
+                                    icon_sliders, icon_stop, icon_sync, icon_usb, popup_menu, px)
 
 IS_WINDOWS = core.IS_WINDOWS
 
+UI_FONTS = ["Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Helvetica Neue", "Inter", "Cantarell",
+            "Ubuntu", "Noto Sans", "DejaVu Sans", "Liberation Sans", "Helvetica"]
+MONO_FONTS = ["Cascadia Mono", "Consolas", "SF Mono", "Menlo", "JetBrains Mono", "Ubuntu Mono",
+              "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", "Courier New"]
+
+D_BG = "#1b1b1b"  # dialog background
+
 
 # --------------------------------------------------------------------------
-# Look and feel
+# Platform helpers
 # --------------------------------------------------------------------------
-
-class T:  # theme colors
-    bg = "#0e1217"
-    surface = "#161c24"
-    surface2 = "#1d2530"
-    raised = "#26303d"
-    border = "#2b3543"
-    text = "#e8edf3"
-    muted = "#93a0b2"
-    faint = "#5f6b7c"
-    accent = "#22c55e"
-    accent_hover = "#1fb455"
-    accent_text = "#052e14"
-    select = "#18382a"
-    danger = "#ef4444"
-    danger_hover = "#dc2626"
-    warn = "#f5a524"
-    info = "#60a5fa"
-    sidebar = "#0a0d12"
-    hover = "#1b232e"
-
-
-UI_FONTS = ["Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Helvetica Neue", "Inter", "Cantarell", "Ubuntu", "Noto Sans",
-            "DejaVu Sans", "Liberation Sans", "Helvetica"]
-MONO_FONTS = ["Cascadia Mono", "Consolas", "SF Mono", "Menlo", "JetBrains Mono", "Ubuntu Mono", "DejaVu Sans Mono",
-              "Noto Sans Mono", "Liberation Mono", "Courier New"]
 
 
 def enable_dpi_awareness() -> None:
@@ -131,275 +116,83 @@ def open_path(path: Path) -> None:
         pass
 
 
-class Style:
-    """Builds the ttk theme and holds fonts / pixel scaling."""
+# --------------------------------------------------------------------------
+# Fonts and ttk styling (only the playlist table and scrollbars are ttk)
+# --------------------------------------------------------------------------
 
+
+class Style:
     def __init__(self, root: tk.Tk):
         self.root = root
-        # Scale paddings with the screen DPI (fonts scale on their own).
-        self.scale = max(1.0, min(2.5, root.winfo_fpixels("1i") / 96.0)) if IS_WINDOWS else 1.0
+        scale = max(1.0, min(2.5, root.winfo_fpixels("1i") / 96.0)) if IS_WINDOWS else 1.0
         families = set(tkfont.families(root))
         ui = next((f for f in UI_FONTS if f in families), "TkDefaultFont")
         mono = next((f for f in MONO_FONTS if f in families), "TkFixedFont")
-        b = 13 if core.IS_MAC else 10  # macOS point sizes render smaller
-        self.f_body = (ui, b)
-        self.f_small = (ui, b - 1)
-        self.f_bold = (ui, b, "bold")
-        self.f_label = (ui, b - 2, "bold")
-        self.f_title = (ui, b + 5, "bold")
-        self.f_h2 = (ui, b + 2, "bold")
-        self.f_mono = (mono, b - 1)
+        base = 13 if core.IS_MAC else 10  # macOS point sizes render smaller
+        wg.init(root, ui, mono, base, scale)
+        self.scale = scale
+        self.f_body, self.f_small, self.f_bold = F["body"], F["small"], F["bold"]
+        self.f_label, self.f_h2, self.f_mono = F["label"], F["h2"], F["mono"]
         self._build()
 
-    def px(self, n: float) -> int:
-        return int(round(n * self.scale))
+    @staticmethod
+    def px(n: float) -> int:
+        return px(n)
 
     def _build(self) -> None:
-        r, px = self.root, self.px
-        r.configure(bg=T.bg)
-        r.option_add("*Font", self.f_body)
-        for key, value in {
-            "*TCombobox*Listbox.background": T.surface2,
-            "*TCombobox*Listbox.foreground": T.text,
-            "*TCombobox*Listbox.selectBackground": T.select,
-            "*TCombobox*Listbox.selectForeground": T.text,
-            "*TCombobox*Listbox.font": self.f_body,
-            "*TCombobox*Listbox.borderWidth": 0,
-            "*Menu.background": T.surface2,
-            "*Menu.foreground": T.text,
-            "*Menu.activeBackground": T.select,
-            "*Menu.activeForeground": T.text,
-            "*Menu.borderWidth": 0,
-        }.items():
-            r.option_add(key, value)
-
+        r = self.root
+        r.configure(bg=T.root)
+        r.option_add("*Font", F["body"])
         s = ttk.Style(r)
         s.theme_use("clam")
-        s.configure(".", background=T.surface, foreground=T.text, font=self.f_body,
-                    bordercolor=T.border, focuscolor=T.surface, troughcolor=T.surface2)
-
-        def button(name, bg, hover, fg, border=None, bold=False, pad=(14, 7)):
-            s.configure(name, background=bg, foreground=fg, bordercolor=border or bg,
-                        lightcolor=bg, darkcolor=bg, focuscolor=bg, relief="flat",
-                        padding=(px(pad[0]), px(pad[1])),
-                        font=self.f_bold if bold else self.f_body)
-            s.map(name,
-                  background=[("disabled", T.surface2), ("pressed", hover), ("active", hover)],
-                  foreground=[("disabled", T.faint)],
-                  bordercolor=[("disabled", T.surface2), ("focus", T.accent)],
-                  lightcolor=[("pressed", hover), ("active", hover)],
-                  darkcolor=[("pressed", hover), ("active", hover)])
-
-        button("TButton", T.raised, "#303b4a", T.text, border=T.border)
-        button("Accent.TButton", T.accent, T.accent_hover, T.accent_text, bold=True)
-        button("Big.Accent.TButton", T.accent, T.accent_hover, T.accent_text, bold=True, pad=(22, 10))
-        button("Big.TButton", T.raised, "#303b4a", T.text, border=T.border, pad=(18, 10))
-        button("Danger.TButton", T.danger, T.danger_hover, "#ffffff", bold=True)
-        button("Ghost.TButton", T.bg, T.surface2, T.muted, pad=(10, 6))
-        button("Small.TButton", T.raised, "#303b4a", T.text, border=T.border, pad=(10, 4))
-        button("Side.TButton", T.sidebar, T.hover, T.muted, pad=(12, 7))
-        s.configure("Side.TButton", anchor="w")
-        button("Card.TButton", T.surface, T.surface2, T.muted, pad=(10, 5))
-        s.configure("TMenubutton", background=T.raised, foreground=T.text, bordercolor=T.border,
-                    lightcolor=T.raised, darkcolor=T.raised, arrowcolor=T.muted, relief="flat",
-                    padding=(px(12), px(7)), font=self.f_body)
-        s.map("TMenubutton", background=[("disabled", T.surface2), ("active", "#303b4a")],
-              foreground=[("disabled", T.faint)], arrowcolor=[("disabled", T.faint)])
-
-        for name, field in (("TEntry", T.surface2), ("TCombobox", T.surface2)):
-            s.configure(name, fieldbackground=field, foreground=T.text, insertcolor=T.text,
-                        bordercolor=T.border, lightcolor=field, darkcolor=field,
-                        background=T.raised, arrowcolor=T.muted, selectbackground=T.select,
-                        selectforeground=T.text, padding=px(6), arrowsize=px(14))
-            s.map(name, bordercolor=[("focus", T.accent)],
-                  fieldbackground=[("readonly", field), ("disabled", T.surface)],
-                  foreground=[("disabled", T.faint), ("readonly", T.text)],
-                  selectbackground=[("readonly", field)], selectforeground=[("readonly", T.text)],
-                  background=[("active", "#303b4a"), ("pressed", "#303b4a")],
-                  arrowcolor=[("disabled", T.faint), ("active", T.text)])
-
-        s.configure("Settings.TNotebook", background=T.surface, borderwidth=0, bordercolor=T.border,
-                    lightcolor=T.surface, darkcolor=T.surface, tabmargins=(0, 0, 0, px(8)))
-        s.configure("Settings.TNotebook.Tab", background=T.surface2, foreground=T.muted, borderwidth=0,
-                    bordercolor=T.border, lightcolor=T.surface2, darkcolor=T.surface2,
-                    padding=(px(12), px(6)), font=self.f_bold)
-        s.map("Settings.TNotebook.Tab", background=[("selected", T.raised)], foreground=[("selected", T.text)],
-              lightcolor=[("selected", T.raised)], darkcolor=[("selected", T.raised)])
-
-        for name, bg in (("TCheckbutton", T.surface), ("Bar.TCheckbutton", T.bg), ("TRadiobutton", T.surface)):
-            s.configure(name, background=bg, foreground=T.text, focuscolor=bg,
-                        indicatorbackground=T.surface2, indicatorforeground=T.accent_text,
-                        indicatormargin=(0, 0, px(8), 0), padding=px(2), indicatorsize=px(14))
-            s.map(name, indicatorbackground=[("selected", T.accent), ("active", T.raised)],
-                  background=[("active", bg)], foreground=[("disabled", T.faint)])
-
-        s.configure("Treeview", background=T.surface, fieldbackground=T.surface, foreground=T.text,
-                    rowheight=px(42), borderwidth=0, relief="flat", font=self.f_body)
+        s.configure(".", background=T.bg, foreground=T.text, font=F["body"], bordercolor=T.bg,
+                    focuscolor=T.bg, troughcolor=T.bg)
+        s.configure("Treeview", background=T.bg, fieldbackground=T.bg, foreground=T.text,
+                    rowheight=px(56), borderwidth=0, relief="flat", font=F["body"])
         s.map("Treeview", background=[("selected", T.select)], foreground=[("selected", T.text)])
         s.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
-        s.configure("Treeview.Heading", background=T.surface2, foreground=T.muted, relief="flat",
-                    font=self.f_label, bordercolor=T.border, lightcolor=T.surface2,
-                    darkcolor=T.surface2, padding=(px(10), px(7)))
-        s.map("Treeview.Heading", background=[("active", T.raised)])
-
-        for orient in ("Vertical", "Horizontal"):
-            s.configure(f"{orient}.TScrollbar", background=T.raised, troughcolor=T.surface,
-                        bordercolor=T.surface, lightcolor=T.raised, darkcolor=T.raised,
-                        arrowcolor=T.muted, gripcount=0, arrowsize=px(12))
-            s.map(f"{orient}.TScrollbar", background=[("active", "#38455a")])
-
-        s.configure("Accent.Horizontal.TProgressbar", troughcolor=T.surface2, background=T.accent,
-                    bordercolor=T.surface2, lightcolor=T.accent, darkcolor=T.accent,
-                    thickness=px(6))
-
-
-# --------------------------------------------------------------------------
-# Small widget helpers
-# --------------------------------------------------------------------------
+        s.configure("Treeview.Heading", background=T.bg, foreground=T.muted, relief="flat",
+                    font=F["label"], bordercolor=T.bg, lightcolor=T.bg, darkcolor=T.bg,
+                    padding=(px(10), px(8)))
+        s.map("Treeview.Heading", background=[("active", T.bg)], foreground=[("active", T.text)])
+        for orient, layout in (("Vertical", "ns"), ("Horizontal", "ew")):
+            name = f"{orient}.TScrollbar"
+            s.layout(name, [(f"{orient}.Scrollbar.trough", {"sticky": layout, "children": [
+                (f"{orient}.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+            s.configure(name, background="#4d4d4d", troughcolor=T.bg, bordercolor=T.bg,
+                        lightcolor="#4d4d4d", darkcolor="#4d4d4d", gripcount=0, arrowsize=px(8),
+                        width=px(8))
+            s.map(name, background=[("active", "#7a7a7a")])
+            s.configure(f"Log.{name}", troughcolor=T.surface, bordercolor=T.surface)
 
 
-def card(parent: tk.Misc, st: Style, **grid) -> tk.Frame:
-    frame = tk.Frame(parent, bg=T.surface, highlightthickness=1, highlightbackground=T.border,
-                     highlightcolor=T.border, bd=0)
-    return frame
+def label(parent, text="", fg=T.text, bg=None, font=None, **kw) -> tk.Label:
+    return tk.Label(parent, text=text, fg=fg, bg=bg or parent.cget("bg"), font=font, anchor="w",
+                    justify="left", **kw)
 
 
-def label(parent, text="", fg=T.text, bg=T.surface, font=None, **kw) -> tk.Label:
-    return tk.Label(parent, text=text, fg=fg, bg=bg, font=font, anchor="w", justify="left", **kw)
+class Tooltip:
+    def __init__(self, widget: tk.Widget, text: str, st: Optional[Style] = None):
+        self.widget, self.text, self.tip = widget, text, None
+        widget.bind("<Enter>", self.show, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<ButtonPress>", self.hide, add="+")
 
+    def show(self, _=None):
+        if self.tip or not self.text:
+            return
+        x = self.widget.winfo_rootx() + px(8)
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + px(6)
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.wm_overrideredirect(True)
+        self.tip.wm_geometry(f"+{x}+{y}")
+        tk.Label(self.tip, text=self.text, bg=T.menu, fg=T.text, font=F["small"], padx=px(10), pady=px(6),
+                 justify="left", wraplength=px(300)).pack()
 
-class Dot(tk.Canvas):
-    """A colored status dot (drawn, so it never depends on font glyphs)."""
-
-    def __init__(self, parent, st: Style, bg: str, size: int = 9):
-        d = st.px(size)
-        super().__init__(parent, width=d + 2, height=d + 2, bg=bg, highlightthickness=0, bd=0)
-        self.oval = self.create_oval(1, 1, d + 1, d + 1, fill=T.faint, outline="")
-
-    def configure(self, cnf=None, **kw):  # accept fg= like a Label
-        if "fg" in kw:
-            self.itemconfigure(self.oval, fill=kw.pop("fg"))
-        return super().configure(cnf, **kw) if (cnf or kw) else None
-
-    config = configure
-
-
-class Chip(tk.Frame):
-    """Status pill: colored dot + text."""
-
-    def __init__(self, parent, st: Style, text: str):
-        super().__init__(parent, bg=T.surface2, padx=st.px(10), pady=st.px(4),
-                         highlightthickness=1, highlightbackground=T.border)
-        self.dot = Dot(self, st, T.surface2)
-        self.dot.pack(side="left", padx=(0, st.px(7)))
-        self.text = tk.Label(self, text=text, bg=T.surface2, fg=T.muted, font=st.f_small)
-        self.text.pack(side="left")
-
-    def set(self, text: str, color: str) -> None:
-        self.dot.configure(fg=color)
-        self.text.configure(text=text, fg=T.text if color != T.faint else T.muted)
-
-
-class ProgressLine(tk.Canvas):
-    """A slim progress bar (ttk's ignores its thickness on some themes)."""
-
-    def __init__(self, parent, st: Style, bg: str):
-        super().__init__(parent, height=st.px(6), bg=T.surface2, highlightthickness=0, bd=0)
-        self.bar = self.create_rectangle(0, 0, 0, st.px(6), fill=T.accent, outline="")
-        self.value, self.anim, self.pos = 0.0, None, 0
-        self.bind("<Configure>", lambda e: self.redraw())
-
-    def configure(self, cnf=None, **kw):  # mimic ttk.Progressbar(mode=, value=)
-        mode, value = kw.pop("mode", None), kw.pop("value", None)
-        if mode == "determinate":
-            self.stop()
-        if value is not None:
-            self.value = float(value)
-            self.redraw()
-        return super().configure(cnf, **kw) if (cnf or kw) else None
-
-    config = configure
-
-    def redraw(self):
-        if self.anim is None:
-            w = self.winfo_width()
-            self.coords(self.bar, 0, 0, int(w * max(0.0, min(100.0, self.value)) / 100), self.winfo_height())
-
-    def start(self, _interval=None):
-        if self.anim is None:
-            self._tick()
-
-    def _tick(self):
-        w = max(self.winfo_width(), 1)
-        seg = w // 5
-        self.pos = (self.pos + max(4, w // 90)) % (w + seg)
-        self.coords(self.bar, self.pos - seg, 0, self.pos, self.winfo_height())
-        self.anim = self.after(16, self._tick)
-
-    def stop(self):
-        if self.anim is not None:
-            self.after_cancel(self.anim)
-            self.anim = None
-        self.redraw()
-
-
-class DriveCard(tk.Frame):
-    """A drive (or folder) in the sidebar: icon, name, storage bar."""
-
-    def __init__(self, parent, app: "App", path: Path, name: str, sub: str, kind: str,
-                 total: int = 0, free: int = 0, set_up: bool = False):
-        st, px = app.st, app.st.px
-        super().__init__(parent, bg=T.sidebar, highlightthickness=1, highlightbackground=T.sidebar,
-                         padx=px(10), pady=px(9), cursor="hand2")
-        self.app, self.path, self.selected = app, path, False
-        self.icon = tk.Canvas(self, width=px(30), height=px(30), bg=T.sidebar, highlightthickness=0)
-        self.icon.grid(row=0, column=0, rowspan=3, sticky="n", padx=(0, px(10)), pady=(px(2), 0))
-        self._draw_icon(kind, px)
-        self.name = tk.Label(self, text=name, bg=T.sidebar, fg=T.text, font=st.f_bold, anchor="w")
-        self.name.grid(row=0, column=1, sticky="ew")
-        self.sub = tk.Label(self, text=sub, bg=T.sidebar, fg=T.faint, font=st.f_small, anchor="w")
-        self.sub.grid(row=1, column=1, sticky="ew")
-        self.bar = None
-        if total:
-            used = max(0.0, min(1.0, (total - free) / total))
-            self.bar = tk.Canvas(self, height=px(4), bg=T.raised, highlightthickness=0, bd=0)
-            self.bar.grid(row=2, column=1, sticky="ew", pady=(px(6), px(2)))
-            color = T.danger if used > 0.95 else T.warn if used > 0.85 else T.info
-            self.bar.bind("<Configure>", lambda e, u=used, c=color: (
-                self.bar.delete("all"), self.bar.create_rectangle(0, 0, int(e.width * u), e.height, fill=c, outline="")))
-            self.space = tk.Label(self, text=f"{core.human_size(free)} free of {core.human_size(total)}",
-                                  bg=T.sidebar, fg=T.faint, font=st.f_small, anchor="w")
-            self.space.grid(row=3, column=1, sticky="ew")
-        if set_up:
-            self.badge = tk.Label(self, text="SET UP", bg=T.select, fg=T.accent, font=st.f_label, padx=px(5))
-            self.badge.grid(row=1, column=2, sticky="e", padx=(px(6), 0))
-        self.columnconfigure(1, weight=1)
-        for w in self.winfo_children() + [self]:
-            w.bind("<Button-1>", lambda e: app.select_root(self.path))
-            w.bind("<Enter>", lambda e: self._paint(hover=True))
-            w.bind("<Leave>", lambda e: self._paint(hover=False))
-
-    def _draw_icon(self, kind: str, px) -> None:
-        c, w = self.icon, px(30)
-        if kind in ("folder", "shared folder"):
-            c.create_rectangle(px(3), px(9), w - px(3), w - px(5), fill=T.warn, outline="")
-            c.create_rectangle(px(3), px(6), px(13), px(10), fill=T.warn, outline="")
-        else:  # a little USB stick / card
-            c.create_rectangle(px(9), px(2), w - px(9), px(9), fill=T.muted, outline="")
-            c.create_rectangle(px(6), px(8), w - px(6), w - px(2), fill=T.accent if kind != "fixed" else T.info,
-                               outline="")
-            c.create_rectangle(px(11), px(4), px(13), px(7), fill=T.sidebar, outline="")
-            c.create_rectangle(w - px(13), px(4), w - px(11), px(7), fill=T.sidebar, outline="")
-
-    def _paint(self, hover: bool = False) -> None:
-        bg = T.surface2 if self.selected else (T.hover if hover else T.sidebar)
-        self.configure(bg=bg, highlightbackground=T.accent if self.selected else bg)
-        for w in (self.name, self.sub, self.icon) + ((self.space,) if self.bar else ()):
-            w.configure(bg=bg)
-
-    def set_selected(self, on: bool) -> None:
-        self.selected = on
-        self._paint()
+    def hide(self, _=None):
+        if self.tip:
+            self.tip.destroy()
+            self.tip = None
 
 
 class ScrollArea(tk.Frame):
@@ -452,95 +245,6 @@ class ScrollArea(tk.Frame):
             self.canvas.yview_scroll(step * (1 if core.IS_MAC else 2), "units")
 
 
-class SideTool(tk.Frame):
-    """Status line for a helper tool in the sidebar (dot + name)."""
-
-    def __init__(self, parent, st: Style, text: str, on_click):
-        super().__init__(parent, bg=T.sidebar, cursor="hand2")
-        self.dot = Dot(self, st, T.sidebar)
-        self.dot.pack(side="left", padx=(0, st.px(8)))
-        self.text = tk.Label(self, text=text, bg=T.sidebar, fg=T.muted, font=st.f_small, anchor="w")
-        self.text.pack(side="left", fill="x")
-        for w in (self, self.dot, self.text):
-            w.bind("<Button-1>", lambda e: on_click())
-
-    def set(self, text: str, color: str) -> None:
-        self.dot.configure(fg=color)
-        self.text.configure(text=text, fg=T.text if color == T.accent else T.muted)
-
-
-class StatTile(tk.Frame):
-    """A small summary box: big value, caption underneath."""
-
-    def __init__(self, parent, st: Style, caption: str, clickable: bool = False):
-        px = st.px
-        super().__init__(parent, bg=T.surface, highlightthickness=1, highlightbackground=T.border,
-                         padx=px(14), pady=px(10), cursor="hand2" if clickable else "")
-        self.value = tk.Label(self, text="—", bg=T.surface, fg=T.text, font=st.f_h2, anchor="w")
-        self.value.pack(fill="x")
-        self.caption = tk.Label(self, text=caption, bg=T.surface, fg=T.muted, font=st.f_small, anchor="w")
-        self.caption.pack(fill="x")
-
-    def set(self, value: str, caption: Optional[str] = None, color: str = T.text) -> None:
-        self.value.configure(text=value, fg=color)
-        if caption is not None:
-            self.caption.configure(text=caption)
-
-    def on_click(self, fn) -> None:
-        for w in (self, self.value, self.caption):
-            w.bind("<Button-1>", lambda e: fn(e))
-
-
-class Toast:
-    """A notice that slides in at the bottom right and fades after a few seconds."""
-
-    def __init__(self, app: "App", title: str, body: str = "", color: str = T.accent, seconds: float = 5):
-        st, px = app.st, app.st.px
-        host = app.main
-        self.frame = tk.Frame(host, bg=T.raised, highlightthickness=1, highlightbackground=T.border,
-                              padx=px(14), pady=px(10))
-        tk.Frame(self.frame, bg=color, width=px(4)).pack(side="left", fill="y", padx=(0, px(10)))
-        texts = tk.Frame(self.frame, bg=T.raised)
-        texts.pack(side="left")
-        tk.Label(texts, text=title, bg=T.raised, fg=T.text, font=st.f_bold, anchor="w").pack(fill="x")
-        if body:
-            tk.Label(texts, text=body, bg=T.raised, fg=T.muted, font=st.f_small, anchor="w",
-                     justify="left", wraplength=px(300)).pack(fill="x")
-        self.frame.place(relx=1.0, rely=1.0, x=-px(24), y=-px(130), anchor="se")
-        self.frame.bind("<Button-1>", lambda e: self.close())
-        app.root.after(int(seconds * 1000), self.close)
-
-    def close(self) -> None:
-        try:
-            self.frame.destroy()
-        except tk.TclError:
-            pass
-
-
-class Tooltip:
-    def __init__(self, widget: tk.Widget, text: str, st: Style):
-        self.widget, self.text, self.st, self.tip = widget, text, st, None
-        widget.bind("<Enter>", self.show, add="+")
-        widget.bind("<Leave>", self.hide, add="+")
-
-    def show(self, _=None):
-        if self.tip or not self.text:
-            return
-        x = self.widget.winfo_rootx() + self.st.px(8)
-        y = self.widget.winfo_rooty() + self.widget.winfo_height() + self.st.px(4)
-        self.tip = tk.Toplevel(self.widget)
-        self.tip.wm_overrideredirect(True)
-        self.tip.wm_geometry(f"+{x}+{y}")
-        tk.Label(self.tip, text=self.text, bg=T.raised, fg=T.text, font=self.st.f_small,
-                 padx=self.st.px(8), pady=self.st.px(4), justify="left",
-                 wraplength=self.st.px(320)).pack()
-
-    def hide(self, _=None):
-        if self.tip:
-            self.tip.destroy()
-            self.tip = None
-
-
 # --------------------------------------------------------------------------
 # Cover art
 # --------------------------------------------------------------------------
@@ -558,7 +262,7 @@ class Covers:
 
     def __init__(self, app: "App"):
         self.app = app
-        self.size = app.st.px(34)
+        self.size = px(40)
         self.images: dict[str, object] = {}
         self.pending: set[str] = set()
         self.dir = core.app_settings_path().parent / "covers"
@@ -567,30 +271,46 @@ class Covers:
             self.placeholder = self._placeholder() if self.ok else None
         except Exception:  # Pillow present but can't talk to Tk: run without covers
             self.ok, self.placeholder = False, None
+        self._mosaic_key, self._mosaic = None, (None, None)
 
     @property
     def enabled(self) -> bool:
         return self.ok
 
-    def _rounded(self, img, size: int):
+    def _rounded(self, img, size: int, radius: Optional[int] = None):
         img = img.convert("RGB")
-        img.thumbnail((size * 2, size * 2))
         w, h = img.size
         side = min(w, h)
-        img = img.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2)).resize((size, size))
+        img = img.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2))
+        img = img.resize((size * 4, size * 4), Image.LANCZOS)
         mask = Image.new("L", (size * 4, size * 4), 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, size * 4 - 1, size * 4 - 1), radius=size // 2, fill=255)
-        out = Image.new("RGBA", (size, size))
-        out.paste(img, (0, 0), mask.resize((size, size)))
-        return out
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, size * 4 - 1, size * 4 - 1),
+                                               radius=(radius if radius is not None else max(2, size // 10)) * 4,
+                                               fill=255)
+        out = Image.new("RGBA", (size * 4, size * 4), (0, 0, 0, 0))
+        out.paste(img, (0, 0), mask)
+        return out.resize((size, size), Image.LANCZOS)
+
+    def placeholder_at(self, size: int):
+        """The music-note placeholder at another size (or None without Pillow)."""
+        if not self.ok:
+            return None
+        try:
+            return ImageTk.PhotoImage(self._rounded(self._placeholder_base(), size))
+        except Exception:
+            return None
 
     def _placeholder(self):
-        base = Image.new("RGB", (64, 64), T.raised)
+        return ImageTk.PhotoImage(self._rounded(self._placeholder_base(), self.size))
+
+    @staticmethod
+    def _placeholder_base():
+        base = Image.new("RGB", (64, 64), "#333333")
         d = ImageDraw.Draw(base)
-        d.ellipse((18, 38, 32, 50), fill=T.faint)
-        d.rectangle((28, 14, 32, 44), fill=T.faint)
-        d.polygon([(28, 14), (46, 10), (46, 18), (28, 22)], fill=T.faint)
-        return ImageTk.PhotoImage(self._rounded(base, self.size))
+        d.ellipse((18, 38, 32, 50), fill="#7f7f7f")
+        d.rectangle((28, 14, 32, 44), fill="#7f7f7f")
+        d.polygon([(28, 14), (46, 10), (46, 18), (28, 22)], fill="#7f7f7f")
+        return base
 
     def photo_from_bytes(self, data: bytes, size: int):
         if not self.ok or not data:
@@ -609,20 +329,33 @@ class Covers:
         except OSError:
             pass
         self.images.pop(pid, None)
+        self._mosaic_key = None
 
-    def get(self, cfg: core.DriveConfig, playlist: core.Playlist):
-        if not self.ok:
-            return None
+    def _source(self, cfg: core.DriveConfig, playlist: core.Playlist) -> Optional[Path]:
         pid = core.parse_playlist_id(playlist.url) or playlist.folder
-        if pid in self.images:
-            return self.images[pid]
         for path in (cfg.playlist_dir(playlist) / core.COVER_NAMES[0], self.dir / f"{pid}.jpg"):
             try:
                 if path.is_file():
-                    photo = self.photo_from_bytes(path.read_bytes(), self.size)
-                    if photo:
-                        self.images[pid] = photo
-                        return photo
+                    return path
+            except OSError:
+                pass
+        return None
+
+    def get(self, cfg: core.DriveConfig, playlist: core.Playlist, size: Optional[int] = None):
+        if not self.ok:
+            return None
+        size = size or self.size
+        pid = core.parse_playlist_id(playlist.url) or playlist.folder
+        key = f"{pid}@{size}"
+        if key in self.images:
+            return self.images[key]
+        path = self._source(cfg, playlist)
+        if path:
+            try:
+                photo = self.photo_from_bytes(path.read_bytes(), size)
+                if photo:
+                    self.images[key] = photo
+                    return photo
             except OSError:
                 pass
         if pid not in self.pending:
@@ -640,6 +373,115 @@ class Covers:
             self.app.run_bg(download, done)
         return self.placeholder
 
+    def mosaic(self, cfg: core.DriveConfig, size: int):
+        """(PhotoImage, average colour) built from up to four playlist covers."""
+        if not self.ok or not cfg.playlists:
+            return None, None
+        paths = [p for p in (self._source(cfg, pl) for pl in cfg.playlists) if p][:4]
+        key = (str(cfg.root), tuple(str(p) for p in paths), size)
+        if key == self._mosaic_key:
+            return self._mosaic
+        self._mosaic_key = key
+        if not paths:
+            self._mosaic = (None, None)
+            return self._mosaic
+        try:
+            imgs = [Image.open(p).convert("RGB") for p in paths]
+            canvas = Image.new("RGB", (size * 2, size * 2))
+            if len(imgs) < 4:
+                canvas.paste(imgs[0].resize((size * 2, size * 2)), (0, 0))
+            else:
+                for i, img in enumerate(imgs):
+                    canvas.paste(img.resize((size, size)), ((i % 2) * size, (i // 2) * size))
+            avg = canvas.resize((1, 1), Image.LANCZOS).getpixel((0, 0))
+            # Spotify-ish header colour: keep the hue, tame the brightness.
+            lum = (0.3 * avg[0] + 0.59 * avg[1] + 0.11 * avg[2]) or 1
+            k = min(1.0, 120 / lum)
+            color = "#%02x%02x%02x" % tuple(int(min(255, c * k * 0.9)) for c in avg)
+            photo = ImageTk.PhotoImage(self._rounded(canvas, size, radius=px(6)))
+            self._mosaic = (photo, color)
+        except Exception:
+            self._mosaic = (None, None)
+        return self._mosaic
+
+
+# --------------------------------------------------------------------------
+# Sidebar drive item and toasts
+# --------------------------------------------------------------------------
+
+
+class DriveItem(Rounded):
+    """A drive (or folder) in the sidebar, Spotify-library style."""
+
+    def __init__(self, parent, app: "App", path: Path, name: str, sub: str, kind: str, set_up: bool):
+        super().__init__(parent, fill=T.bg, radius=px(6), padx=px(8), pady=px(7), cursor="hand2")
+        self.app, self.path, self.kind, self.selected = app, path, kind, False
+        self.art = tk.Canvas(self, width=px(46), height=px(46), bg=T.bg, highlightthickness=0, bd=0)
+        self.art.grid(row=0, column=0, rowspan=2, padx=(0, px(12)))
+        self.name = label(self, name, font=F["bold"])
+        self.name.grid(row=0, column=1, sticky="sw")
+        line = tk.Frame(self, bg=T.bg)
+        line.grid(row=1, column=1, sticky="nw")
+        if set_up:
+            dot = Dot(line, T.bg, size=7)
+            dot.configure(fg=T.accent)
+            dot.pack(side="left", padx=(0, px(6)))
+        label(line, sub, fg=T.muted, font=F["small"]).pack(side="left")
+        self.columnconfigure(1, weight=1)
+        self.paint_art()
+        for w in [self, self.art, self.name, line] + list(line.winfo_children()):
+            w.bind("<Button-1>", lambda e: app.select_root(self.path))
+            w.bind("<Enter>", lambda e: self.hover(True))
+            w.bind("<Leave>", lambda e: self.hover(False))
+
+    def paint_art(self) -> None:
+        c, s = self.art, px(46)
+        c.delete("all")
+        bg = self.fill
+        if self.kind in ("folder", "shared folder"):
+            tile, color = "#3d2f17", T.warn
+        elif self.kind in ("fixed", "network"):
+            tile, color = "#16324a", T.info
+        else:
+            tile, color = "#173b27", T.accent
+        draw_round(c, 0, 0, s, s, px(6), tile, bg)
+        if self.kind in ("folder", "shared folder"):
+            icon_folder(c, s / 2, s / 2, s * 0.46, color)
+        else:
+            icon_usb(c, s / 2, s / 2, s * 0.5, color, accent=color)
+
+    def hover(self, on: bool) -> None:
+        if not self.selected:
+            self.set_fill(T.surface2 if on else T.bg)
+            self.paint_art()
+
+    def set_selected(self, on: bool) -> None:
+        self.selected = on
+        self.set_fill(T.raised if on else T.bg)
+        self.name.configure(fg=T.accent if on else T.text)
+        self.paint_art()
+
+
+class Toast:
+    """A notice at the bottom of the window that disappears after a few seconds."""
+
+    def __init__(self, app: "App", title: str, body: str = "", color: str = "#2e77d0", seconds: float = 5):
+        behind = T.surface if app.log_visible else T.bg  # what the toast floats over
+        self.frame = Rounded(app.main, fill=color, radius=px(8), outer=behind, padx=px(16), pady=px(10))
+        label(self.frame, title, font=F["bold"], fg="#ffffff").pack(anchor="w")
+        if body:
+            label(self.frame, body, font=F["small"], fg="#f2f2f2", wraplength=px(360)).pack(anchor="w")
+        self.frame.place(relx=0.5, rely=1.0, y=-px(20), anchor="s")
+        for w in [self.frame] + list(self.frame.winfo_children()):
+            w.bind("<Button-1>", lambda e: self.close())
+        app.root.after(int(seconds * 1000), self.close)
+
+    def close(self) -> None:
+        try:
+            self.frame.destroy()
+        except tk.TclError:
+            pass
+
 
 # --------------------------------------------------------------------------
 # Dialogs
@@ -647,43 +489,43 @@ class Covers:
 
 
 class Dialog(tk.Toplevel):
-    """Themed modal dialog. Subclasses fill self.body and self.buttons."""
+    """Themed modal dialog. Subclasses fill self.body and add buttons."""
 
-    def __init__(self, app: "App", title: str, heading: str = "", subtitle: str = "",
-                 width: int = 460):
+    def __init__(self, app: "App", title: str, heading: str = "", subtitle: str = "", width: int = 460):
         super().__init__(app.root)
         self.app, self.st, self.result = app, app.st, None
-        px = self.st.px
         self.withdraw()
         self.title(title)
-        self.configure(bg=T.surface)
+        self.configure(bg=D_BG)
         self.transient(app.root)
         self.resizable(False, False)
         try:
             self.iconphoto(False, app.icon)
         except tk.TclError:
             pass
-        outer = tk.Frame(self, bg=T.surface, padx=px(24), pady=px(20), highlightthickness=1,
-                         highlightbackground=T.border)
+        outer = tk.Frame(self, bg=D_BG, padx=px(28), pady=px(24), highlightthickness=1,
+                         highlightbackground="#2e2e2e")
         outer.pack(fill="both", expand=True)
         if heading:
-            label(outer, heading, font=self.st.f_h2).pack(fill="x")
+            label(outer, heading, font=F["h2"]).pack(fill="x")
         if subtitle:
-            label(outer, subtitle, fg=T.muted, wraplength=px(width)).pack(fill="x", pady=(px(4), 0))
-        self.body = tk.Frame(outer, bg=T.surface)
-        self.body.pack(fill="both", expand=True, pady=(px(14), 0))
-        self.buttons = tk.Frame(outer, bg=T.surface)
-        self.buttons.pack(fill="x", pady=(px(18), 0))
+            label(outer, subtitle, fg=T.muted, wraplength=px(width)).pack(fill="x", pady=(px(6), 0))
+        self.body = tk.Frame(outer, bg=D_BG)
+        self.body.pack(fill="both", expand=True, pady=(px(16), 0))
+        self.buttons = tk.Frame(outer, bg=D_BG)
+        self.buttons.pack(fill="x", pady=(px(22), 0))
         self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.bind("<Escape>", lambda e: self.cancel())
 
-    def add_button(self, text: str, command: Callable, style: str = "TButton") -> ttk.Button:
-        b = ttk.Button(self.buttons, text=text, command=command, style=style)
-        b.pack(side="right", padx=(self.st.px(8), 0))
+    def add_button(self, text: str, command: Callable, kind: str = "ghost") -> PillButton:
+        kinds = {"Accent.TButton": "primary", "Danger.TButton": "danger"}
+        b = PillButton(self.buttons, text, command, kind=kinds.get(kind, kind), size="md", bg=D_BG)
+        b.pack(side="right", padx=(px(8), 0))
         return b
 
-    def field_label(self, parent, text: str) -> None:
-        label(parent, text.upper(), fg=T.muted, font=self.st.f_label).pack(fill="x", pady=(self.st.px(10), self.st.px(4)))
+    def field_label(self, parent, text: str, first: bool = False) -> None:
+        label(parent, text, font=F["small_bold"], fg=T.text).pack(
+            fill="x", pady=(0 if first else px(14), px(6)))
 
     def cancel(self) -> None:
         self.result = None
@@ -713,21 +555,19 @@ class ConfirmDialog(Dialog):
     def __init__(self, app, title, message, details=None, ok_text="OK", cancel_text="Cancel",
                  danger=False, default=False):
         super().__init__(app, title, heading=title, subtitle=message)
-        px = self.st.px
         if details:
-            box = tk.Frame(self.body, bg=T.surface2, highlightthickness=1, highlightbackground=T.border)
+            box = Rounded(self.body, fill=T.raised, radius=px(8), padx=px(6), pady=px(6))
             box.pack(fill="both", expand=True)
-            lb = tk.Listbox(box, bg=T.surface2, fg=T.text, bd=0, highlightthickness=0,
-                            selectbackground=T.select, activestyle="none", height=min(10, len(details)),
-                            font=self.st.f_small)
+            lb = tk.Listbox(box, bg=T.raised, fg=T.text, bd=0, highlightthickness=0, selectbackground="#3e3e3e",
+                            activestyle="none", height=min(10, len(details)), font=F["small"])
             sb = ttk.Scrollbar(box, orient="vertical", command=lb.yview)
             lb.configure(yscrollcommand=sb.set)
-            lb.pack(side="left", fill="both", expand=True, padx=px(8), pady=px(6))
+            lb.pack(side="left", fill="both", expand=True, padx=px(8), pady=px(4))
             if len(details) > 10:
                 sb.pack(side="right", fill="y")
             for item in details:
                 lb.insert("end", f"  {item}")
-        ok = self.add_button(ok_text, self.accept, "Danger.TButton" if danger else "Accent.TButton")
+        ok = self.add_button(ok_text, self.accept, "danger" if danger else "primary")
         cancel = self.add_button(cancel_text, self.cancel)
         (ok if default else cancel).focus_set()
         self.bind("<Return>", lambda e: self.accept() if default else None)
@@ -740,13 +580,13 @@ class ConfirmDialog(Dialog):
 class TextPromptDialog(Dialog):
     def __init__(self, app, title, heading, prompt, initial="", ok_text="Save"):
         super().__init__(app, title, heading=heading)
-        self.field_label(self.body, prompt)
+        self.field_label(self.body, prompt, first=True)
         self.var = tk.StringVar(value=initial)
-        entry = ttk.Entry(self.body, textvariable=self.var, width=46)
-        entry.pack(fill="x")
-        entry.focus_set()
-        entry.select_range(0, "end")
-        self.add_button(ok_text, self.accept, "Accent.TButton")
+        box = InputBox(self.body, self.var, width=40)
+        box.pack(fill="x")
+        box.focus_set()
+        box.select_range(0, "end")
+        self.add_button(ok_text, self.accept, "primary")
         self.add_button("Cancel", self.cancel)
         self.bind("<Return>", lambda e: self.accept())
 
@@ -759,20 +599,19 @@ class TextPromptDialog(Dialog):
 class DriveSetupDialog(Dialog):
     def __init__(self, app, root: Path):
         super().__init__(app, "Set up drive", heading="Set up this drive",
-                         subtitle=f"MusicDriveSync will keep its settings in a small file on {root}, "
-                                  "so the drive remembers its playlists on any computer.")
-        self.field_label(self.body, "Folder for your music")
+                         subtitle=f"MusicDriveSync keeps a small settings file on {root}, so the drive "
+                                  "remembers its playlists on any computer.")
+        self.field_label(self.body, "Folder for your music", first=True)
         self.folder = tk.StringVar(value="Music")
-        ttk.Entry(self.body, textvariable=self.folder, width=40).pack(fill="x")
+        InputBox(self.body, self.folder, width=36).pack(fill="x")
         label(self.body, "Leave empty to put playlist folders at the top of the drive.",
-              fg=T.faint, font=self.st.f_small).pack(fill="x", pady=(self.st.px(4), 0))
+              fg=T.faint, font=F["small"]).pack(fill="x", pady=(px(6), 0))
         self.field_label(self.body, "Audio format")
         self.fmt = tk.StringVar(value="mp3")
-        ttk.Combobox(self.body, textvariable=self.fmt, values=core.AUDIO_FORMATS, state="readonly",
-                     width=10).pack(anchor="w")
-        label(self.body, "MP3 plays on almost every device. M4A/Opus sound better at the same size.",
-              fg=T.faint, font=self.st.f_small).pack(fill="x", pady=(self.st.px(4), 0))
-        self.add_button("Set up drive", self.accept, "Accent.TButton").focus_set()
+        Dropdown(self.body, self.fmt, core.AUDIO_FORMATS, width=120).pack(anchor="w")
+        label(self.body, "MP3 plays on almost every device. M4A and Opus sound better at the same size.",
+              fg=T.faint, font=F["small"]).pack(fill="x", pady=(px(6), 0))
+        self.add_button("Set up drive", self.accept, "primary").focus_set()
         self.add_button("Cancel", self.cancel)
         self.bind("<Return>", lambda e: self.accept())
 
@@ -785,78 +624,82 @@ class AddPlaylistDialog(Dialog):
     def __init__(self, app, cfg: core.DriveConfig):
         super().__init__(app, "Add playlist", heading="Add a Spotify playlist",
                          subtitle="In Spotify, open the playlist, choose ⋯ → Share → Copy link to "
-                                  "playlist, then paste it here.")
+                                  "playlist, then paste it here.", width=480)
         self.cfg = cfg
-        px = self.st.px
-        self.field_label(self.body, "Playlist link")
+        self.field_label(self.body, "Playlist link", first=True)
         self.url = tk.StringVar()
-        self.url_entry = ttk.Entry(self.body, textvariable=self.url, width=56)
-        self.url_entry.pack(fill="x")
-        found = tk.Frame(self.body, bg=T.surface)
-        found.pack(fill="x", pady=(px(6), 0))
-        self.cover = tk.Label(found, bg=T.surface)
+        self.url_box = InputBox(self.body, self.url, width=52)
+        self.url_box.pack(fill="x")
+
+        self.found = Rounded(self.body, fill=T.raised, radius=px(8), padx=px(10), pady=px(10))
+        self.found.pack(fill="x", pady=(px(12), 0))
+        self.cover = tk.Label(self.found, bg=T.raised)
         self.cover.pack(side="left")
-        self.status = label(found, " ", fg=T.faint, font=self.st.f_small)
-        self.status.pack(side="left", fill="x", padx=(px(2), 0))
+        texts = tk.Frame(self.found, bg=T.raised)
+        texts.pack(side="left", fill="x", padx=(px(12), 0))
+        self.found_title = label(texts, "Paste a link to see the playlist", font=F["bold"])
+        self.found_title.pack(anchor="w")
+        self.status = label(texts, " ", fg=T.muted, font=F["small"])
+        self.status.pack(anchor="w")
         self.cover_photo = None
+        self.blank = app.covers.placeholder_at(px(56)) or tk.PhotoImage(width=px(56), height=px(56))
+        self.cover.configure(image=self.blank)
 
         self.field_label(self.body, "Folder name on the drive")
         self.folder = tk.StringVar()
-        self.folder_entry = ttk.Entry(self.body, textvariable=self.folder, width=56)
-        self.folder_entry.pack(fill="x")
+        self.folder_box = InputBox(self.body, self.folder, width=52)
+        self.folder_box.pack(fill="x")
         self.folder_edited = False
-        self.folder_entry.bind("<Key>", lambda e: setattr(self, "folder_edited", True))
+        self.folder_box.bind_key("<Key>", lambda e: setattr(self, "folder_edited", True))
 
         self.sync_now = tk.BooleanVar(value=True)
-        ttk.Checkbutton(self.body, text="Download it right away", variable=self.sync_now).pack(
-            anchor="w", pady=(px(14), 0))
+        Toggle(self.body, "Download it right away", self.sync_now).pack(anchor="w", pady=(px(16), 0))
 
-        self.ok = self.add_button("Add playlist", self.accept, "Accent.TButton")
+        self.ok = self.add_button("Add playlist", self.accept, "primary")
         self.add_button("Cancel", self.cancel)
         self.bind("<Return>", lambda e: self.accept())
         self.playlist_id: Optional[str] = None
         self.title_found: Optional[str] = None
         self._lookup_token = 0
         self.url.trace_add("write", lambda *a: self.on_url())
-
-        # Pre-fill from the clipboard when it holds a playlist link.
-        try:
+        try:  # pre-fill from the clipboard when it holds a playlist link
             clip = app.root.clipboard_get()
             if core.parse_playlist_id(clip or ""):
                 self.url.set(clip.strip())
         except tk.TclError:
             pass
         self.on_url()
-        self.url_entry.focus_set()
+        self.url_box.focus_set()
 
     def on_url(self):
         pid = core.parse_playlist_id(self.url.get())
         self.playlist_id, self.title_found = pid, None
         self._lookup_token += 1
+        self.cover.configure(image=self.blank)
         if not self.url.get().strip():
-            self.set_status(" ", T.faint)
+            self.set_found("Paste a link to see the playlist", " ", T.muted)
             self.ok.state(["disabled"])
             return
         if not pid:
-            self.set_status("That isn't a Spotify playlist link yet.", T.warn)
+            self.set_found("That isn't a playlist link yet", "Links look like open.spotify.com/playlist/…", T.warn)
             self.ok.state(["disabled"])
             return
         existing = core.find_existing(self.cfg, pid)
         if existing:
-            self.set_status(f"Already on this drive as “{existing.folder}”.", T.warn)
+            self.set_found("Already on this drive", f"In the folder “{existing.folder}”.", T.warn)
             self.ok.state(["disabled"])
             return
         self.ok.state(["!disabled"])
         if not self.folder_edited:
             self.folder.set(f"Playlist {pid[:8]}")
-        self.set_status("Looking up the playlist name…", T.muted)
+        self.set_found("Looking it up…", "Getting the name and cover from Spotify", T.muted)
         token = self._lookup_token
+
         def lookup():
             info = core.fetch_playlist_info(pid)
             info["cover"] = core._http_get(info["image"]) if info.get("image") else None
             return info
 
-        self.cover.configure(image="")
         self.app.run_bg(lookup, lambda info: self.got_title(token, info or {}))
 
     def got_title(self, token, info: dict):
@@ -866,19 +709,20 @@ class AddPlaylistDialog(Dialog):
         self.title_found = title
         if info.get("cover"):
             self.app.covers.remember(self.playlist_id, info["cover"])
-            self.cover_photo = self.app.covers.photo_from_bytes(info["cover"], self.st.px(56))
+            self.cover_photo = self.app.covers.photo_from_bytes(info["cover"], px(56))
             if self.cover_photo:
                 self.cover.configure(image=self.cover_photo)
-                self.status.pack_configure(padx=(self.st.px(10), 0))
         if title:
-            self.set_status(f"✔  {title}", T.accent)
+            self.set_found(title, "Spotify playlist · ready to add", T.accent)
             if not self.folder_edited:
                 self.folder.set(core.safe_folder_name(title))
         else:
-            self.set_status("Couldn't read the name (private or offline). You can still add it.", T.muted)
+            self.set_found("Playlist found", "Couldn't read its name (private or offline); you can still add it.",
+                           T.muted)
 
-    def set_status(self, text, color):
+    def set_found(self, title, text, color):
         if self.winfo_exists():
+            self.found_title.configure(text=title)
             self.status.configure(text=text, fg=color)
 
     def accept(self):
@@ -893,13 +737,13 @@ class AddPlaylistDialog(Dialog):
 class RemoveDialog(Dialog):
     def __init__(self, app, cfg: core.DriveConfig, playlist: core.Playlist):
         tracks = core.count_tracks(cfg.playlist_dir(playlist))
-        super().__init__(app, "Remove playlist", heading=f"Stop syncing “{playlist.name}”?",
-                         subtitle="It will no longer be updated. Its songs stay on the drive unless "
-                                  "you tick the box below.")
+        super().__init__(app, "Remove playlist", heading=f"Remove “{playlist.name}”?",
+                         subtitle="It won't be synced anymore. Its songs stay on the drive unless you "
+                                  "switch on the option below.")
         self.delete = tk.BooleanVar(value=False)
-        ttk.Checkbutton(self.body, variable=self.delete,
-                        text=f"Also delete the folder “{playlist.folder}” and its {tracks} song(s)").pack(anchor="w")
-        self.add_button("Remove", self.accept, "Danger.TButton")
+        Toggle(self.body, f"Also delete its folder and {tracks} song{'s' if tracks != 1 else ''}",
+               self.delete, sub=f"“{playlist.folder}” on the drive").pack(anchor="w")
+        self.add_button("Remove", self.accept, "danger")
         self.add_button("Cancel", self.cancel).focus_set()
 
     def accept(self):
@@ -911,106 +755,96 @@ class SettingsDialog(Dialog):
     """Two tabs: settings saved on the drive, and settings for this computer."""
 
     def __init__(self, app, tab: str = "drive"):
-        super().__init__(app, "Settings", heading="Settings", width=520)
-        s, px, cfg = app.settings, self.st.px, app.cfg
+        super().__init__(app, "Settings", heading="Settings", width=540)
+        s, cfg = app.settings, app.cfg
         self.cfg = cfg
-        nb = ttk.Notebook(self.body, style="Settings.TNotebook")
-        nb.pack(fill="both", expand=True)
-        drive_tab = tk.Frame(nb, bg=T.surface, padx=px(4), pady=px(6))
-        pc_tab = tk.Frame(nb, bg=T.surface, padx=px(4), pady=px(6))
-        nb.add(drive_tab, text="  This drive  ")
-        nb.add(pc_tab, text="  This computer  ")
+        tabs = Tabs(self.body, ["This drive", "This computer"])
+        tabs.pack(fill="both", expand=True)
+        drive_tab, pc_tab = tabs.pages
 
-        # ---- This drive ----
         if cfg:
-            label(drive_tab, f"Saved on {cfg.root}, so they travel with the drive.", fg=T.faint,
-                  font=self.st.f_small).pack(fill="x")
-            row = tk.Frame(drive_tab, bg=T.surface)
+            label(drive_tab, f"Saved on {cfg.root}, so these travel with the drive.", fg=T.faint,
+                  font=F["small"]).pack(fill="x")
+            row = tk.Frame(drive_tab, bg=D_BG)
             row.pack(fill="x")
             self.fmt = tk.StringVar(value=cfg.audio_format)
             self.bitrate = tk.StringVar(value=cfg.bitrate)
             self.naming = tk.StringVar(value=core.NAMING.get(cfg.naming, ("Custom", ""))[0])
-            intervals = [core.human_interval(m) for m in core.SYNC_INTERVALS]
             self.every = tk.StringVar(value=core.human_interval(cfg.sync_every))
             for col, (title, var, values, width) in enumerate((
-                ("Format", self.fmt, core.AUDIO_FORMATS, 6),
-                ("Quality", self.bitrate, core.BITRATES, 6),
-                ("File names", self.naming, [v[0] for v in core.NAMING.values()], 13),
-                ("Auto-sync", self.every, intervals, 12),
+                ("Format", self.fmt, core.AUDIO_FORMATS, 96),
+                ("Quality", self.bitrate, core.BITRATES, 96),
+                ("File names", self.naming, [v[0] for v in core.NAMING.values()], 140),
+                ("Auto-sync", self.every, [core.human_interval(m) for m in core.SYNC_INTERVALS], 140),
             )):
-                cell = tk.Frame(row, bg=T.surface)
-                cell.grid(row=0, column=col, sticky="w", padx=(0, px(12)))
+                cell = tk.Frame(row, bg=D_BG)
+                cell.grid(row=0, column=col, sticky="w", padx=(0, px(10)))
                 self.field_label(cell, title)
-                ttk.Combobox(cell, textvariable=var, values=values, state="readonly", width=width).pack(anchor="w")
+                Dropdown(cell, var, values, width=width).pack(anchor="w")
             self.flags = {name: tk.BooleanVar(value=getattr(cfg, name)) for name in cfg.BOOL_OPTIONS}
-            self.check(drive_tab, "simple_names", "Simple file names (A–Z, 0–9) for older MP3 players")
 
             self.field_label(drive_tab, "Songs removed from a playlist on Spotify")
             self.removed = tk.StringVar(value=cfg.removed_songs)
-            for key, text in core.REMOVED_POLICIES.items():
-                ttk.Radiobutton(drive_tab, text=text, value=key, variable=self.removed).pack(anchor="w", pady=px(1))
+            RadioGroup(drive_tab, self.removed, list(core.REMOVED_POLICIES.items())).pack(anchor="w")
 
-            self.field_label(drive_tab, "Cover art")
-            label(drive_tab, "Album art is always built into every song.", fg=T.faint,
-                  font=self.st.f_small).pack(fill="x")
-            self.check(drive_tab, "save_cover", "Save each playlist's cover as folder.jpg (players show it for the folder)")
-            self.check(drive_tab, "playlist_album", "Show each playlist as one album, with the playlist cover as its art")
+            self.field_label(drive_tab, "Cover art  ·  album art is always built into every song")
+            self.toggle(drive_tab, "save_cover", "Save each playlist's cover as folder.jpg")
+            self.toggle(drive_tab, "playlist_album", "Show each playlist as one album with its cover")
 
             self.field_label(drive_tab, "Extras")
-            self.check(drive_tab, "m3u", "Make a playlist file (.m3u8) in each folder for your player")
-            self.check(drive_tab, "lyrics", "Save synced lyrics (.lrc) when available")
-            self.check(drive_tab, "skip_explicit", "Skip explicit songs")
+            self.toggle(drive_tab, "m3u", "Make a playlist file (.m3u8) for your player")
+            self.toggle(drive_tab, "simple_names", "Simple file names (A–Z, 0–9) for older players")
+            self.toggle(drive_tab, "lyrics", "Save synced lyrics (.lrc) when available")
+            self.toggle(drive_tab, "skip_explicit", "Skip explicit songs")
         else:
             label(drive_tab, "Choose a drive first; its settings are stored on the drive itself.",
                   fg=T.muted, wraplength=px(460)).pack(fill="x", pady=px(20))
 
-        # ---- This computer ----
         label(pc_tab, "Saved on this computer only, never on your drives.", fg=T.faint,
-              font=self.st.f_small).pack(fill="x")
+              font=F["small"]).pack(fill="x")
         self.field_label(pc_tab, "Syncing")
         self.auto_sync = tk.BooleanVar(value=s.auto_sync)
-        ttk.Checkbutton(pc_tab, text="Sync automatically when a set-up drive is plugged in",
-                        variable=self.auto_sync).pack(anchor="w", pady=px(2))
-        speed = tk.Frame(pc_tab, bg=T.surface)
-        speed.pack(fill="x", pady=(px(6), 0))
-        label(speed, "Download", fg=T.text).pack(side="left")
+        Toggle(pc_tab, "Sync right away when a set-up drive is plugged in", self.auto_sync).pack(anchor="w")
+        speed = tk.Frame(pc_tab, bg=D_BG)
+        speed.pack(fill="x", pady=(px(12), 0))
         self.threads = tk.StringVar(value=str(s.threads))
-        ttk.Combobox(speed, textvariable=self.threads, values=[str(n) for n in range(1, 9)],
-                     state="readonly", width=3).pack(side="left", padx=px(8))
-        label(speed, "songs at a time (lower it if YouTube blocks you)", fg=T.muted, font=self.st.f_small).pack(side="left")
+        Dropdown(speed, self.threads, [str(n) for n in range(1, 9)], width=70).pack(side="left")
+        label(speed, "songs download at once (lower it if YouTube blocks you)", fg=T.muted,
+              font=F["small"]).pack(side="left", padx=(px(10), 0))
 
         self.field_label(pc_tab, "Spotify API keys (optional)")
         label(pc_tab, "If syncs stall with a “rate/request limit” message, create your own free keys and "
-                      "paste them here.", fg=T.muted, font=self.st.f_small, wraplength=px(480)).pack(fill="x")
-        grid = tk.Frame(pc_tab, bg=T.surface)
-        grid.pack(fill="x", pady=(px(6), 0))
+                      "paste them here.", fg=T.muted, font=F["small"], wraplength=px(500)).pack(fill="x")
         self.cid = tk.StringVar(value=s.client_id)
         self.secret = tk.StringVar(value=s.client_secret)
-        for r, (text, var, show) in enumerate((("Client ID", self.cid, ""), ("Client secret", self.secret, "•"))):
-            label(grid, text, fg=T.muted, font=self.st.f_small).grid(row=r, column=0, sticky="w", padx=(0, px(10)), pady=px(3))
-            ttk.Entry(grid, textvariable=var, show=show, width=44).grid(row=r, column=1, sticky="ew", pady=px(3))
-        grid.columnconfigure(1, weight=1)
-        link = label(pc_tab, "Create keys at developer.spotify.com/dashboard  ↗", fg=T.info,
-                     font=self.st.f_small, cursor="hand2")
-        link.pack(fill="x", pady=(px(2), 0))
+        keys = tk.Frame(pc_tab, bg=D_BG)
+        keys.pack(fill="x", pady=(px(8), 0))
+        self.cid_box = InputBox(keys, self.cid, placeholder="Client ID", width=22)
+        self.cid_box.pack(side="left", fill="x", expand=True)
+        InputBox(keys, self.secret, show="•", width=22).pack(side="left", fill="x", expand=True, padx=(px(8), 0))
+        link = label(pc_tab, "Create keys at developer.spotify.com/dashboard  ↗", fg=T.accent,
+                     font=F["small_bold"], cursor="hand2")
+        link.pack(fill="x", pady=(px(6), 0))
         link.bind("<Button-1>", lambda e: webbrowser.open("https://developer.spotify.com/dashboard"))
 
         self.field_label(pc_tab, "YouTube Music cookies file (optional)")
         label(pc_tab, "Only needed if many songs fail with “sign in to confirm you're not a bot”.",
-              fg=T.muted, font=self.st.f_small, wraplength=px(480)).pack(fill="x")
-        row = tk.Frame(pc_tab, bg=T.surface)
-        row.pack(fill="x", pady=(px(6), 0))
+              fg=T.muted, font=F["small"], wraplength=px(500)).pack(fill="x")
+        row = tk.Frame(pc_tab, bg=D_BG)
+        row.pack(fill="x", pady=(px(8), 0))
         self.cookie = tk.StringVar(value=s.cookie_file)
-        ttk.Entry(row, textvariable=self.cookie).pack(side="left", fill="x", expand=True)
-        ttk.Button(row, text="Browse…", style="Small.TButton", command=self.pick_cookie).pack(side="left", padx=(px(8), 0))
+        self.cookie_box = InputBox(row, self.cookie, placeholder="cookies.txt", width=30)
+        self.cookie_box.pack(side="left", fill="x", expand=True)
+        PillButton(row, "Browse…", self.pick_cookie, kind="secondary", size="md", bg=D_BG).pack(
+            side="left", padx=(px(8), 0))
 
         if tab == "computer" or not cfg:
-            nb.select(1)
-        self.add_button("Save", self.accept, "Accent.TButton")
+            tabs.select(1)
+        self.add_button("Save", self.accept, "primary")
         self.add_button("Cancel", self.cancel)
 
-    def check(self, parent, name: str, text: str) -> None:
-        ttk.Checkbutton(parent, text=text, variable=self.flags[name]).pack(anchor="w", pady=self.st.px(1))
+    def toggle(self, parent, name: str, text: str) -> None:
+        Toggle(parent, text, self.flags[name]).pack(anchor="w", pady=px(4))
 
     def pick_cookie(self):
         path = filedialog.askopenfilename(parent=self, title="Choose cookies.txt",
@@ -1025,7 +859,7 @@ class SettingsDialog(Dialog):
             renames = (self.fmt.get() != cfg.audio_format or naming != cfg.naming
                        or self.flags["simple_names"].get() != cfg.simple_names)
             if renames and any(p.last_synced for p in cfg.playlists):
-                if not ConfirmDialog(self.app, "Re-download songs?",
+                if not ConfirmDialog(self.app, "Download songs again?",
                                      "Changing the format or file names means songs download again under "
                                      "the new names. Files already on the drive stay where they are.",
                                      ok_text="Change it").show():
@@ -1041,7 +875,8 @@ class SettingsDialog(Dialog):
             except OSError as exc:
                 self.app.log(f"✖ Could not save drive settings: {exc}", "err")
         s = self.app.settings
-        s.client_id, s.client_secret, s.cookie_file = self.cid.get().strip(), self.secret.get().strip(), self.cookie.get().strip()
+        s.client_id, s.client_secret = self.cid_box.value().strip(), self.secret.get().strip()
+        s.cookie_file = self.cookie_box.value().strip()
         s.auto_sync, s.threads = self.auto_sync.get(), int(self.threads.get() or 4)
         s.save()
         self.result = True
@@ -1055,36 +890,31 @@ class ToolsDialog(Dialog):
         super().__init__(app, "Setup & tools", heading="Setup & tools",
                          subtitle="MusicDriveSync uses these free tools to find songs and save them "
                                   "as audio files.", width=520)
-        px = self.st.px
-        self.rows = tk.Frame(self.body, bg=T.surface)
-        self.rows.pack(fill="x")
         self.widgets = {}
         for key, name, desc in (("spotdl", "spotDL", "Finds each song and downloads it. Required."),
                                 ("ffmpeg", "FFmpeg", "Converts audio to your format. Required."),
                                 ("deno", "Deno", "Gets downloads past YouTube's checks. Strongly recommended.")):
-            row = tk.Frame(self.rows, bg=T.surface2, padx=px(12), pady=px(10),
-                           highlightthickness=1, highlightbackground=T.border)
+            row = Rounded(self.body, fill=T.raised, radius=px(8), padx=px(14), pady=px(12))
             row.pack(fill="x", pady=(0, px(8)))
-            dot = Dot(row, self.st, T.surface2, size=11)
-            dot.pack(side="left", padx=(0, px(12)))
-            texts = tk.Frame(row, bg=T.surface2)
+            dot = Dot(row, T.raised, size=10)
+            dot.pack(side="left", padx=(0, px(14)))
+            texts = tk.Frame(row, bg=T.raised)
             texts.pack(side="left", fill="x", expand=True)
-            tk.Label(texts, text=name, bg=T.surface2, fg=T.text, font=self.st.f_bold, anchor="w").pack(fill="x")
-            detail = tk.Label(texts, text=desc, bg=T.surface2, fg=T.muted, font=self.st.f_small,
-                              anchor="w", justify="left", wraplength=px(300))
+            label(texts, name, font=F["bold"]).pack(fill="x")
+            detail = label(texts, desc, fg=T.muted, font=F["small"], wraplength=px(300))
             detail.pack(fill="x")
-            button = ttk.Button(row, text="…", style="Small.TButton")
+            button = PillButton(row, "…", None, kind="outline", size="sm", bg=T.raised)
             button.pack(side="right")
             self.widgets[key] = (dot, detail, button, desc)
 
         self.field_label(self.body, "Output")
-        box = tk.Frame(self.body, bg=T.bg, highlightthickness=1, highlightbackground=T.border)
+        box = Rounded(self.body, fill=T.root, radius=px(8), padx=px(4), pady=px(4))
         box.pack(fill="both", expand=True)
-        self.log = tk.Text(box, height=8, width=70, bg=T.bg, fg=T.muted, bd=0, highlightthickness=0,
-                           font=self.st.f_mono, wrap="word", padx=px(8), pady=px(6), state="disabled")
+        self.log = tk.Text(box, height=7, width=70, bg=T.root, fg=T.muted, bd=0, highlightthickness=0,
+                           font=F["mono"], wrap="word", padx=px(8), pady=px(6), state="disabled")
         self.log.pack(fill="both", expand=True)
+        self.add_button("Done", self.cancel, "primary")
         self.recheck = self.add_button("Re-check", self.refresh)
-        self.add_button("Close", self.cancel, "Accent.TButton")
         self.busy = False
         self.refresh()
 
@@ -1112,22 +942,19 @@ class ToolsDialog(Dialog):
 
         def set_row(key, found, text, action_text=None, action=None, optional=False):
             dot, detail, button, desc = self.widgets[key]
-            dot.configure(fg=T.accent if found else (T.faint if optional else T.danger))
+            dot.configure(fg=T.accent if found else (T.warn if optional else T.danger))
             detail.configure(text=text)
-            if action and not self.busy:
-                button.configure(text=action_text, command=action)
-                button.state(["!disabled"])
-                button.pack(side="right")
-            elif action_text:
-                button.configure(text=action_text)
-                button.state(["disabled"])
+            if action_text:
+                button.configure(text=action_text, command=action,
+                                 kind="primary" if (action and not found) else "outline")
+                button.state(["!disabled"] if (action and not self.busy) else ["disabled"])
                 button.pack(side="right")
             else:
                 button.pack_forget()
 
         install = status.get("install_steps")
         if spotdl_cmd:
-            set_row("spotdl", True, f"Version {status['spotdl_version']}  ·  {' '.join(spotdl_cmd)}",
+            set_row("spotdl", True, f"Version {status['spotdl_version']}",
                     "Update", (lambda: self.run(install, "Updating spotDL")) if install else None)
         elif install:
             set_row("spotdl", False, "Not installed. Click Install (takes a minute).", "Install",
@@ -1147,7 +974,7 @@ class ToolsDialog(Dialog):
 
         ffmpeg = status["ffmpeg"]
         if ffmpeg:
-            set_row("ffmpeg", True, ffmpeg)
+            set_row("ffmpeg", True, "Ready")
         elif spotdl_cmd:
             set_row("ffmpeg", False, "Not found. spotDL can download a private copy.", "Download",
                     lambda: self.run([spotdl_cmd + ["--download-ffmpeg"]], "Downloading FFmpeg"))
@@ -1156,11 +983,10 @@ class ToolsDialog(Dialog):
 
         deno = status["deno"]
         if deno:
-            set_row("deno", True, deno)
+            set_row("deno", True, "Ready")
         elif spotdl_cmd:
             set_row("deno", False, "Not installed. Without it, YouTube often refuses downloads.", "Download",
                     lambda: self.run([spotdl_cmd + ["--download-deno"]], "Downloading Deno"), optional=True)
-            self.widgets["deno"][0].configure(fg=T.warn)
         else:
             set_row("deno", False, "Recommended. Available after spotDL is installed.", "Download", optional=True)
 
@@ -1236,7 +1062,7 @@ class GuiUI:
 
     def output(self, line: str, kind: str) -> None:
         if kind == "song":
-            text = re.sub(r": (Downloading|Converting|Embedding metadata|Processing|Done)$", r"  —  \1", line)
+            text = re.sub(r": (Downloading|Converting|Embedding metadata|Processing|Done)$", r"  ·  \1", line)
             self.app.post(lambda: self.app.set_detail(text))
         elif kind == "downloaded":
             self.app.new_songs += 1  # only read on the Tk thread after the sync ends
@@ -1261,7 +1087,7 @@ class GuiUI:
 
     def playlist_started(self, index, count, playlist):
         self.index, self.count, self.skipped = index, count, 0
-        self.app.post(lambda: self.app.set_status(f"Playlist {index + 1} of {count}  ·  {playlist.name}"))
+        self.app.post(lambda: self.app.now_syncing(index, count, playlist))
         self.app.post(lambda: self.app.set_progress(index, count, 0, 0))
 
     def set_process(self, proc):
@@ -1295,6 +1121,8 @@ class GuiUI:
 
 
 class App:
+    BANNER_H = 216
+
     def __init__(self, root: tk.Tk, path: Optional[str] = None, smoke_test: Optional[float] = None):
         self.root = root
         self.smoke_test = smoke_test
@@ -1306,15 +1134,15 @@ class App:
         self.icon_small = tk.PhotoImage(data=ICON_28)
         root.iconphoto(True, self.icon)
         root.title(core.APP_NAME)
-        px = self.st.px
         x0, y0, work_w, work_h = work_area(root)
         title_bar = px(40)
-        width = min(px(1060), work_w - px(24))
-        height = min(px(800), work_h - title_bar - px(12))
+        width = min(px(1120), work_w - px(24))
+        height = min(px(820), work_h - title_bar - px(12))
         x = x0 + max(0, (work_w - width) // 2)
         y = y0 + max(0, (work_h - height - title_bar) // 2)
         root.geometry(f"{width}x{height}+{x}+{y}")
-        root.minsize(min(px(780), width), min(px(540), height))
+        root.minsize(min(px(820), width), min(px(560), height))
+        self.banner_h = px(self.BANNER_H) if height >= px(760) else px(172)
 
         self.queue: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self.settings = core.AppSettings.load()
@@ -1324,14 +1152,18 @@ class App:
         self.drives: list[core.Drive] = []
         self.custom_roots: list[Path] = []
         self.choices: list[Path] = []
+        self.drive_items: dict[Path, DriveItem] = {}
         self.busy = False
+        self.automatic = False
         self.sync_ui: Optional[GuiUI] = None
         self.initial_path = path
         self.scanning = False
         self.total_songs = 0
-        self.drive_cards: dict = {}
-        self.auto_hold_until = datetime.min
         self.new_songs = 0
+        self.sync_count = 0
+        self.auto_hold_until = datetime.min
+        self.hover_row = ""
+        self.banner_color = "#235c3c"
 
         self.build()
         dark_title_bar(root)
@@ -1354,8 +1186,10 @@ class App:
             pass
         except Exception as exc:  # keep the loop alive no matter what
             self.on_tk_error(type(exc), exc, exc.__traceback__)
-        if self.root.winfo_exists():
+        try:
             self.root.after(40, self.drain)
+        except tk.TclError:
+            pass
 
     def run_bg(self, work: Callable[[], object], done: Optional[Callable[[object], None]] = None) -> None:
         def runner():
@@ -1387,224 +1221,275 @@ class App:
     # ---------- layout ----------
 
     def build(self) -> None:
-        st, px, r = self.st, self.st.px, self.root
-        r.columnconfigure(2, weight=1)
+        r = self.root
+        r.columnconfigure(1, weight=1)
         r.rowconfigure(0, weight=1)
+        gap = px(8)
 
-        # ===== Sidebar: brand, drives, helper tools =====
-        side = tk.Frame(r, bg=T.sidebar, width=px(252))
-        side.grid(row=0, column=0, sticky="nsew")
+        # ===== Sidebar =====
+        side = Rounded(r, fill=T.bg, radius=px(10), outer=T.root, width=px(268))
+        side.grid(row=0, column=0, sticky="nsew", padx=(gap, gap), pady=(gap, 0))
         side.pack_propagate(False)
-        tk.Frame(r, bg=T.border, width=1).grid(row=0, column=1, sticky="ns")
 
-        brand = tk.Frame(side, bg=T.sidebar, padx=px(18), pady=px(18))
+        brand = tk.Frame(side, bg=T.bg, padx=px(18), pady=px(16))
         brand.pack(fill="x")
-        tk.Label(brand, image=self.icon_small, bg=T.sidebar).pack(side="left", padx=(0, px(10)))
-        names = tk.Frame(brand, bg=T.sidebar)
-        names.pack(side="left")
-        label(names, core.APP_NAME, bg=T.sidebar, font=st.f_h2).pack(anchor="w")
-        label(names, f"by {core.APP_AUTHOR}", bg=T.sidebar, fg=T.faint, font=st.f_small).pack(anchor="w")
+        tk.Label(brand, image=self.icon_small, bg=T.bg).pack(side="left", padx=(0, px(10)))
+        label(brand, core.APP_NAME, font=F["h2"]).pack(side="left")
 
-        head = tk.Frame(side, bg=T.sidebar, padx=px(18))
-        head.pack(fill="x", pady=(px(6), px(6)))
-        label(head, "DRIVES", bg=T.sidebar, fg=T.faint, font=st.f_label).pack(side="left")
-        self.btn_rescan = ttk.Button(head, text="Rescan", style="Side.TButton",
-                                     command=lambda: self.scan_drives(user=True))
-        self.btn_rescan.pack(side="right")
-        bottom = tk.Frame(side, bg=T.sidebar, padx=px(10), pady=px(14))
-        bottom.pack(side="bottom", fill="x")  # packed first so it always stays visible
-        self.btn_browse = ttk.Button(side, text="+  Choose folder…", style="Side.TButton", command=self.browse)
-        self.btn_browse.pack(side="bottom", fill="x", padx=px(10), pady=(px(4), 0))
-        Tooltip(self.btn_browse, "Use any folder: a player that only shows up as a device, a phone's "
-                                 "music folder, or a folder on this computer.", st)
-        self.drive_hint = label(side, "", bg=T.sidebar, fg=T.faint, font=st.f_small, wraplength=px(210))
-        scroll = ScrollArea(side, T.sidebar)
-        scroll.pack(fill="both", expand=True, padx=(px(10), px(4)))
-        self.drive_list = scroll.inner
-        label(bottom, "HELPER TOOLS", bg=T.sidebar, fg=T.faint, font=st.f_label).pack(fill="x", padx=px(8))
-        tools = tk.Frame(bottom, bg=T.sidebar, padx=px(8), pady=px(6))
+        head = tk.Frame(side, bg=T.bg, padx=px(18))
+        head.pack(fill="x", pady=(px(4), px(8)))
+        label(head, "Your drives", font=F["bold"], fg=T.muted).pack(side="left")
+        self.btn_browse = PillButton(head, "", self.browse, kind="icon", size="sm", icon=icon_plus)
+        self.btn_browse.pack(side="right")
+        Tooltip(self.btn_browse, "Add a folder: a player that only shows up as a device, a phone's music "
+                                 "folder, or any folder on this computer.")
+        self.btn_rescan = PillButton(head, "", lambda: self.scan_drives(user=True), kind="icon", size="sm",
+                                     icon=icon_sync)
+        self.btn_rescan.pack(side="right", padx=(0, px(4)))
+        Tooltip(self.btn_rescan, "Look for drives again")
+
+        bottom = tk.Frame(side, bg=T.bg, padx=px(10), pady=px(12))
+        bottom.pack(side="bottom", fill="x")
+        tools = tk.Frame(bottom, bg=T.bg, padx=px(10), pady=px(4))
         tools.pack(fill="x")
-        self.chip_spotdl = SideTool(tools, st, "spotDL", self.open_tools)
-        self.chip_ffmpeg = SideTool(tools, st, "FFmpeg", self.open_tools)
-        self.chip_deno = SideTool(tools, st, "Deno", self.open_tools)
+        self.chip_spotdl = SideTool(tools, "spotDL", self.open_tools)
+        self.chip_ffmpeg = SideTool(tools, "FFmpeg", self.open_tools)
+        self.chip_deno = SideTool(tools, "Deno", self.open_tools)
         for chip in (self.chip_spotdl, self.chip_ffmpeg, self.chip_deno):
-            chip.pack(fill="x", pady=px(2))
-            Tooltip(chip, "Green: ready.  Red: missing (required).  Amber: missing (recommended).  "
-                          "Click to open Setup & tools.", st)
-        ttk.Button(bottom, text="Setup & tools", style="Side.TButton", command=self.open_tools).pack(fill="x", pady=(px(4), 0))
-        ttk.Button(bottom, text="Settings", style="Side.TButton", command=self.open_settings).pack(fill="x")
+            chip.pack(side="left", padx=(0, px(12)))
+            Tooltip(chip, "Green: ready.  Red: missing (required).  Orange: missing (recommended).  "
+                          "Click for Setup & tools.")
+        PillButton(bottom, "Setup & tools", self.open_tools, kind="nav", icon=icon_download).pack(
+            fill="x", pady=(px(8), 0))
+        PillButton(bottom, "Settings", lambda: self.open_settings("computer"), kind="nav",
+                   icon=icon_sliders).pack(fill="x")
 
-        # ===== Main area =====
-        main = tk.Frame(r, bg=T.bg)
-        main.grid(row=0, column=2, sticky="nsew")
+        self.drive_hint = label(side, "", fg=T.faint, font=F["small"], wraplength=px(220))
+        scroll = ScrollArea(side, T.bg)
+        scroll.pack(fill="both", expand=True, padx=(px(8), px(4)))
+        self.drive_list = scroll.inner
+
+        # ===== Main panel =====
+        main = Rounded(r, fill=T.bg, radius=px(10), outer=T.root)
+        main.grid(row=0, column=1, sticky="nsew", padx=(0, gap), pady=(gap, 0))
         main.columnconfigure(0, weight=1)
-        main.rowconfigure(2, weight=1)
+        main.rowconfigure(3, weight=1)
         self.main = main
 
-        top = tk.Frame(main, bg=T.bg, padx=px(24), pady=px(18))
-        top.grid(row=0, column=0, sticky="ew")
-        titles = tk.Frame(top, bg=T.bg)
-        titles.pack(side="left", fill="x", expand=True)
-        self.title_lbl = label(titles, "No drive selected", bg=T.bg, font=st.f_title)
-        self.title_lbl.pack(fill="x")
-        self.subtitle_lbl = label(titles, "", bg=T.bg, fg=T.muted, font=st.f_small)
-        self.subtitle_lbl.pack(fill="x")
-        storage = tk.Frame(titles, bg=T.bg)
-        storage.pack(fill="x", pady=(px(8), 0))
-        self.storage = tk.Canvas(storage, height=px(6), width=px(220), bg=T.surface2, highlightthickness=0)
-        self.storage.pack(side="left")
-        self.storage_lbl = label(storage, "", bg=T.bg, fg=T.faint, font=st.f_small)
-        self.storage_lbl.pack(side="left", padx=(px(10), 0))
-        self.btn_drive_settings = ttk.Button(top, text="Drive settings", command=lambda: self.open_settings("drive"))
-        self.btn_drive_settings.pack(side="right", anchor="n")
-        self.btn_open_drive = ttk.Button(top, text="Open", command=lambda: self.cfg and open_path(self.cfg.music_root))
-        self.btn_open_drive.pack(side="right", anchor="n", padx=(0, px(8)))
+        self.banner = tk.Canvas(main, height=self.banner_h, bg=T.bg, highlightthickness=0, bd=0)
+        self.banner.grid(row=0, column=0, sticky="ew")
+        self.banner.bind("<Configure>", lambda e: self.draw_banner())
 
-        tiles = tk.Frame(main, bg=T.bg, padx=px(24))
-        tiles.grid(row=1, column=0, sticky="ew")
-        self.tile_playlists = StatTile(tiles, st, "Playlists")
-        self.tile_songs = StatTile(tiles, st, "Songs on the drive")
-        self.tile_last = StatTile(tiles, st, "Last synced")
-        self.tile_auto = StatTile(tiles, st, "Auto-sync", clickable=True)
-        self.tile_auto.on_click(self.interval_menu)
-        Tooltip(self.tile_auto, "Click to change how often this drive syncs automatically. "
-                                "The schedule is saved on the drive.", st)
-        for i, tile in enumerate((self.tile_playlists, self.tile_songs, self.tile_last, self.tile_auto)):
-            tile.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else px(10), 0))
-            tiles.columnconfigure(i, weight=1, uniform="tiles")
+        actions = tk.Frame(main, bg=T.bg, padx=px(24), pady=px(14))
+        actions.grid(row=1, column=0, sticky="ew")
+        self.btn_sync_all = PillButton(actions, "", lambda: self.sync_button(), kind="play", size="xl",
+                                       icon=icon_sync)
+        self.btn_sync_all.pack(side="left")
+        self.sync_tip = Tooltip(self.btn_sync_all, "Sync every playlist on this drive now (F5)")
+        self.btn_sync_sel = PillButton(actions, "Sync selected", lambda: self.start_sync(self.selected()),
+                                       kind="outline", size="md")
+        self.btn_sync_sel.pack(side="left", padx=(px(18), 0))
+        self.auto_chip = PillButton(actions, "Auto-sync", self.interval_menu, kind="chip", size="md",
+                                    icon=icon_sync)
+        self.auto_chip.pack(side="left", padx=(px(10), 0))
+        Tooltip(self.auto_chip, "Click to change how often this drive syncs by itself. The schedule and the "
+                                "last sync time are saved on the drive.")
+        self.prune_var = tk.BooleanVar(value=False)
+        self.chk_prune = Toggle(actions, "Clean up removed songs", self.prune_var)
+        self.chk_prune.pack(side="left", padx=(px(18), 0))
+        self.prune_tip = Tooltip(self.chk_prune, "")
+        self.btn_drive_settings = PillButton(actions, "", lambda: self.open_settings("drive"), kind="icon",
+                                             size="lg", icon=icon_sliders)
+        self.btn_drive_settings.pack(side="right")
+        Tooltip(self.btn_drive_settings, "Drive settings")
+        self.btn_open_drive = PillButton(actions, "", lambda: self.cfg and open_path(self.cfg.music_root),
+                                         kind="icon", size="lg", icon=icon_open)
+        self.btn_open_drive.pack(side="right", padx=(0, px(4)))
+        Tooltip(self.btn_open_drive, "Open the music folder")
 
-        split = tk.PanedWindow(main, orient="vertical", bg=T.bg, sashwidth=px(10), bd=0,
-                               sashrelief="flat", showhandle=False)
-        split.grid(row=2, column=0, sticky="nsew", padx=px(24), pady=(px(14), 0))
-
-        pl_card = card(split, st)
-        bar = tk.Frame(pl_card, bg=T.surface, padx=px(16), pady=px(12))
-        bar.pack(fill="x")
-        label(bar, "Playlists", font=st.f_h2).pack(side="left")
-        self.count_label = label(bar, "", fg=T.muted, font=st.f_small)
-        self.count_label.pack(side="left", padx=(px(8), 0), pady=(px(3), 0))
-        self.more_menu = tk.Menu(self.root, tearoff=False)
-        self.btn_more = ttk.Menubutton(bar, text="More", menu=self.more_menu)
+        listhead = tk.Frame(main, bg=T.bg, padx=px(24))
+        listhead.grid(row=2, column=0, sticky="ew", pady=(0, px(6)))
+        label(listhead, "Playlists", font=F["h2"]).pack(side="left")
+        self.count_label = label(listhead, "", fg=T.muted, font=F["small"])
+        self.count_label.pack(side="left", padx=(px(10), 0), pady=(px(4), 0))
+        self.btn_more = PillButton(listhead, "", self.more_menu_open, kind="icon", size="md", icon=icon_dots)
         self.btn_more.pack(side="right")
-        self.btn_add = ttk.Button(bar, text="+  Add playlist", style="Accent.TButton", command=self.add_playlist)
+        Tooltip(self.btn_more, "More for the selected playlist")
+        self.btn_add = PillButton(listhead, "Add playlist", self.add_playlist, kind="secondary", size="md",
+                                  icon=icon_plus)
         self.btn_add.pack(side="right", padx=(0, px(8)))
-        self.search_var = tk.StringVar()
-        self.search = tk.Entry(bar, textvariable=self.search_var, bg=T.surface2, fg=T.faint, relief="flat",
-                               insertbackground=T.text, highlightthickness=1, highlightbackground=T.border,
-                               highlightcolor=T.accent, font=st.f_small, width=20)
-        self.search.pack(side="right", padx=(0, px(10)), ipady=px(5))
-        self._search_hint = "Search playlists"
-        self.search.insert(0, self._search_hint)
-        self.search.bind("<FocusIn>", lambda e: self._search_focus(True))
-        self.search.bind("<FocusOut>", lambda e: self._search_focus(False))
-        self.search_var.trace_add("write", lambda *a: self.refresh_playlists())
-        # Old names kept for the right-click menu and keyboard shortcuts.
+        self.search = InputBox(listhead, placeholder="Search playlists", icon=icon_search, width=18,
+                               radius=px(18))
+        self.search.pack(side="right", padx=(0, px(10)))
+        self.search.var.trace_add("write", lambda *a: self.refresh_playlists())
         self.btn_folder = self.btn_rename = self.btn_remove = self.btn_more
 
-        table = tk.Frame(pl_card, bg=T.surface)
-        table.pack(fill="both", expand=True, padx=px(1), pady=(0, px(1)))
+        split = tk.PanedWindow(main, orient="vertical", bg=T.bg, sashwidth=px(10), bd=0, sashrelief="flat",
+                               showhandle=False)
+        split.grid(row=3, column=0, sticky="nsew", padx=px(14), pady=(0, px(12)))
+        table = tk.Frame(split, bg=T.bg)
         cols = ("name", "tracks", "removed", "last")
         show = "tree headings" if self.covers.enabled else "headings"
         self.tree = ttk.Treeview(table, columns=cols, show=show, selectmode="extended")
-        self.tree.column("#0", width=px(58), minwidth=px(58), stretch=False, anchor="center")
+        self.tree.column("#0", width=px(64), minwidth=px(64), stretch=False, anchor="center")
         self.tree.heading("#0", text="")
         self.sort_key, self.sort_reverse = "name", False
-        self.columns = {"name": ("PLAYLIST", 300, "w", True), "tracks": ("SONGS", 90, "center", False),
-                        "removed": ("REMOVED ON SPOTIFY", 160, "center", False),
-                        "last": ("LAST SYNC", 150, "w", False)}
+        self.columns = {"name": ("TITLE", 320, "w", True), "tracks": ("SONGS", 90, "e", False),
+                        "removed": ("REMOVED ON SPOTIFY", 170, "e", False), "last": ("SYNCED", 130, "e", False)}
         for col, (text, width, anchor, stretch) in self.columns.items():
             self.tree.heading(col, text=text, anchor=anchor, command=lambda c=col: self.sort_by(c))
             self.tree.column(col, width=px(width), anchor=anchor, stretch=stretch, minwidth=px(70))
-        self.tree.tag_configure("odd", background=T.surface)
-        self.tree.tag_configure("even", background="#19202a")
-        self.tree.tag_configure("pending", foreground=T.warn)
+        self.tree.tag_configure("hover", background=T.surface2)
         sb = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        self.tree.bind("<<TreeviewSelect>>", lambda e: self.update_buttons())
+        self.tree.bind("<<TreeviewSelect>>", lambda e: (self.set_hover_row(""), self.update_buttons()))
         self.tree.bind("<Double-1>", lambda e: self.open_selected())
         self.tree.bind("<Button-3>", self.context_menu)
         self.tree.bind("<Button-2>" if core.IS_MAC else "<Control-Button-1>", self.context_menu)
         self.tree.bind("<Delete>", lambda e: self.remove_selected())
-        self.empty = tk.Label(table, bg=T.surface, fg=T.muted, font=st.f_body, justify="center")
-        split.add(pl_card, minsize=px(150), stretch="always")
+        self.tree.bind("<Motion>", self.on_row_hover)
+        self.tree.bind("<Leave>", lambda e: self.set_hover_row(""))
+        self.empty = tk.Label(table, bg=T.bg, fg=T.muted, font=F["body"], justify="center")
+        split.add(table, minsize=px(150), stretch="always")
 
-        log_card = card(split, st)
+        log_card = Rounded(split, fill=T.surface, radius=px(8), outer=T.bg)
         lt = tk.Frame(log_card, bg=T.surface, padx=px(16), pady=px(8))
         lt.pack(fill="x")
-        label(lt, "Activity", font=st.f_bold).pack(side="left")
-        ttk.Button(lt, text="Clear", style="Card.TButton", command=self.clear_log).pack(side="right")
-        logbox = tk.Frame(log_card, bg=T.bg)
-        logbox.pack(fill="both", expand=True, padx=px(1), pady=(0, px(1)))
-        self.text = tk.Text(logbox, bg=T.bg, fg=T.text, bd=0, highlightthickness=0, wrap="word",
-                            font=st.f_mono, padx=px(14), pady=px(8), state="disabled",
-                            insertbackground=T.text, selectbackground=T.select, height=6)
-        lsb = ttk.Scrollbar(logbox, orient="vertical", command=self.text.yview)
+        label(lt, "Activity", font=F["bold"]).pack(side="left")
+        PillButton(lt, "Clear", self.clear_log, kind="ghost", size="sm").pack(side="right")
+        logbox = tk.Frame(log_card, bg=T.surface, padx=px(6))
+        logbox.pack(fill="both", expand=True, pady=(0, px(8)))
+        self.text = tk.Text(logbox, bg=T.surface, fg=T.text, bd=0, highlightthickness=0, wrap="word",
+                            font=F["mono"], padx=px(10), pady=px(4), state="disabled",
+                            insertbackground=T.text, selectbackground="#3e3e3e", height=6)
+        lsb = ttk.Scrollbar(logbox, orient="vertical", command=self.text.yview, style="Log.Vertical.TScrollbar")
         self.text.configure(yscrollcommand=lsb.set)
         self.text.pack(side="left", fill="both", expand=True)
         lsb.pack(side="right", fill="y")
         for tag, color in (("info", T.muted), ("ok", T.accent), ("warn", T.warn), ("err", T.danger),
                            ("faint", T.faint)):
             self.text.tag_configure(tag, foreground=color)
-        self.text.tag_configure("header", foreground=T.text, font=(st.f_mono[0], st.f_mono[1], "bold"),
-                                spacing1=px(8))
-        split.add(log_card, minsize=px(70), stretch="always")
-        self.split = split
-        r.after(200, lambda: split.sash_place(0, 0, int(split.winfo_height() * 0.68)))
+        self.text.tag_configure("header", foreground=T.text, font=F["small_bold"], spacing1=px(8))
+        self.split, self.log_card, self.log_visible = split, log_card, False
 
-        foot = tk.Frame(main, bg=T.bg, padx=px(24), pady=px(12))
-        foot.grid(row=3, column=0, sticky="ew")
-        status_row = tk.Frame(foot, bg=T.bg)
-        status_row.pack(fill="x")
-        self.status = label(status_row, "Starting…", bg=T.bg, fg=T.text, font=st.f_small)
-        self.status.pack(side="left")
-        self.detail = label(status_row, "", bg=T.bg, fg=T.faint, font=st.f_small)
-        self.detail.pack(side="right")
-        self.progress = ProgressLine(foot, st, T.bg)
-        self.progress.pack(fill="x", pady=(px(6), px(12)))
-        actions = tk.Frame(foot, bg=T.bg)
-        actions.pack(fill="x")
-        self.btn_sync_all = ttk.Button(actions, text="Sync now", style="Big.Accent.TButton",
-                                       command=lambda: self.start_sync(None))
-        self.btn_sync_all.pack(side="left")
-        Tooltip(self.btn_sync_all, "Download new songs for every playlist on this drive (F5).", st)
-        self.btn_sync_sel = ttk.Button(actions, text="Sync selected", style="Big.TButton",
-                                       command=lambda: self.start_sync(self.selected()))
-        self.btn_sync_sel.pack(side="left", padx=(px(8), 0))
-        self.prune_var = tk.BooleanVar(value=False)
-        self.chk_prune = ttk.Checkbutton(actions, text="Clean up removed songs",
-                                         variable=self.prune_var, style="Bar.TCheckbutton")
-        self.chk_prune.pack(side="left", padx=(px(16), 0))
-        self.prune_tip = Tooltip(self.chk_prune, "", st)
-        self.btn_cancel = ttk.Button(actions, text="Stop", style="Danger.TButton", command=self.cancel_sync)
+        # ===== Bottom bar (like Spotify's player bar) =====
+        bar = tk.Frame(r, bg=T.root, padx=px(16), pady=px(12))
+        bar.grid(row=1, column=0, columnspan=2, sticky="ew")
+        bar.columnconfigure(0, weight=3, uniform="bar")
+        bar.columnconfigure(1, weight=4, uniform="bar")
+        bar.columnconfigure(2, weight=3, uniform="bar")
+        now = tk.Frame(bar, bg=T.root)
+        now.grid(row=0, column=0, sticky="w")
+        self.now_art = tk.Label(now, bg=T.root, image=self.icon_small)
+        self.now_art.pack(side="left", padx=(0, px(12)))
+        now_text = tk.Frame(now, bg=T.root)
+        now_text.pack(side="left")
+        self.status = label(now_text, "Starting…", font=F["bold"])
+        self.status.pack(anchor="w")
+        self.detail = label(now_text, "", fg=T.muted, font=F["small"])
+        self.detail.pack(anchor="w")
+        mid = tk.Frame(bar, bg=T.root)
+        mid.grid(row=0, column=1, sticky="ew")
+        self.progress = ProgressLine(mid, bg=T.root)
+        self.progress.pack(fill="x")
+        counts = tk.Frame(mid, bg=T.root)
+        counts.pack(fill="x")
+        self.left_count = label(counts, "", fg=T.faint, font=F["small"])
+        self.left_count.pack(side="left")
+        self.right_count = label(counts, "", fg=T.faint, font=F["small"])
+        self.right_count.pack(side="right")
+        right = tk.Frame(bar, bg=T.root)
+        right.grid(row=0, column=2, sticky="e")
+        self.btn_log = PillButton(right, "Show activity", self.toggle_log, kind="ghost", size="sm")
+        self.btn_log.pack(side="right")
 
         r.bind("<Control-n>", lambda e: self.add_playlist())
-        r.bind("<Control-f>", lambda e: (self.search.focus_set(), "break"))
+        r.bind("<Control-f>", lambda e: (self.search.focus_set(), "break")[1])
         r.bind("<F5>", lambda e: self.start_sync(None))
         self.update_buttons()
-        self.update_header()
 
-    def _search_focus(self, focused: bool) -> None:
-        text = self.search_var.get()
-        if focused and text == self._search_hint:
-            self.search.delete(0, "end")
-            self.search.configure(fg=T.text)
-        elif not focused and not text:
-            self.search.insert(0, self._search_hint)
-            self.search.configure(fg=T.faint)
+    # ---------- banner ----------
 
-    def search_text(self) -> str:
-        text = self.search_var.get().strip()
-        return "" if text == self._search_hint else text.lower()
+    def draw_banner(self) -> None:
+        c, cfg = self.banner, self.cfg
+        w, h = max(c.winfo_width(), 200), self.banner_h
+        c.delete("all")
+        art_size = h - px(66)
+        k = art_size / px(150)  # vertical spacing scales with the cover size
+        photo, color = (self.covers.mosaic(cfg, art_size) if cfg else (None, None))
+        top = color or ("#235c3c" if cfg else "#2a2a2a")
+        self.banner_color = top
+        steps = 48
+        for i in range(steps):
+            y0, y1 = int(h * i / steps), int(h * (i + 1) / steps) + 1
+            c.create_rectangle(0, y0, w, y1, outline="", fill=blend(top, T.bg, (i / steps) ** 0.9))
+        self.main.set_corner_fill(top)
+        ax, ay = px(24), h - art_size - px(24)
+        if photo:
+            c.create_image(ax, ay, image=photo, anchor="nw")
+            self._banner_art = photo
+        else:
+            draw_round(c, ax, ay, art_size, art_size, px(6), blend(top, "#000000", 0.35),
+                       blend(top, T.bg, (ay / h) ** 0.9))
+            icon_usb(c, ax + art_size / 2, ay + art_size / 2, art_size * 0.42, T.accent, accent=T.accent)
+        tx = ax + art_size + px(22)
+        max_w = w - tx - px(24)
+        if not cfg:
+            c.create_text(tx, ay + px(40) * k, text="NO DRIVE", fill=T.text, font=F["label"], anchor="w")
+            c.create_text(tx, ay + px(80) * k, text=self.fit("Pick a drive", F["h1"], max_w), fill=T.text,
+                          font=F["h1"], anchor="w")
+            c.create_text(tx, ay + px(122) * k, anchor="w", fill="#d0d0d0", font=F["small"],
+                          text="Plug in a USB drive, SD card or MP3 player, or add a folder on the left.")
+            return
+        kind = next((d.kind for d in self.drives if Path(d.path) == cfg.root), "folder")
+        c.create_text(tx, ay + px(30) * k, text=("USB DRIVE" if kind == "removable" else kind.upper()),
+                      fill=T.text, font=F["label"], anchor="w")
+        c.create_text(tx, ay + px(72) * k, text=self.fit(self.drive_name(cfg.root), F["h1"], max_w), fill=T.text,
+                      font=F["h1"], anchor="w")
+        self.banner_meta = c.create_text(tx, ay + px(114) * k, anchor="w", fill="#e8e8e8", font=F["small_bold"],
+                                         text=self.meta_text())
+        try:
+            usage = shutil.disk_usage(cfg.root)
+            used = (usage.total - usage.free) / usage.total if usage.total else 0
+            bw, by = min(px(260), max_w), ay + px(140) * k
+            c.create_line(tx + 2, by, tx + bw, by, fill="#4d4d4d", width=px(4), capstyle="round")
+            c.create_line(tx + 2, by, tx + max(3, bw * used), by, width=px(4), capstyle="round",
+                          fill=T.danger if used > 0.95 else T.warn if used > 0.85 else "#ffffff")
+            c.create_text(tx + bw + px(12), by, anchor="w", fill="#cfcfcf", font=F["small"],
+                          text=f"{core.human_size(usage.free)} free of {core.human_size(usage.total)}")
+        except OSError:
+            pass
 
+    @staticmethod
+    def fit(text: str, font, width: int) -> str:
+        if font.measure(text) <= width:
+            return text
+        while text and font.measure(text + "…") > width:
+            text = text[:-1]
+        return text + "…"
+
+    def meta_text(self) -> str:
+        cfg = self.cfg
+        if not cfg:
+            return ""
+        last = cfg.last_synced_at() or max(
+            (t for t in (core.parse_time(p.last_synced) for p in cfg.playlists) if t), default=None)
+        n = len(cfg.playlists)
+        parts = [f"{n} playlist{'s' if n != 1 else ''}", f"{self.total_songs:,} songs",
+                 f"synced {core.human_ago(last)}" if last else "never synced",
+                 cfg.audio_format.upper() + ("" if cfg.bitrate == "auto" else f" {cfg.bitrate}")]
+        if cfg.last_result == "problems":
+            parts.insert(3, "last sync had problems")
+        return "  •  ".join(parts)
 
     # ---------- logging / status ----------
 
     def log(self, text: str, tag: str = "info") -> None:
         self.text.configure(state="normal")
         if tag == "header":
-            text = f"── {text} "
+            text = text.upper()
         self.text.insert("end", text + "\n", tag)
         lines = int(self.text.index("end-1c").split(".")[0])
         if lines > 3000:
@@ -1617,27 +1502,50 @@ class App:
         self.text.delete("1.0", "end")
         self.text.configure(state="disabled")
 
+    def toggle_log(self) -> None:
+        self.show_log(not self.log_visible)
+
+    def show_log(self, on: bool) -> None:
+        if on == self.log_visible:
+            return
+        if on:
+            self.split.add(self.log_card, minsize=px(90), stretch="always")
+            self.root.after(50, lambda: self.split.sash_place(0, 0, max(px(170),
+                                                                      int(self.split.winfo_height() * 0.6))))
+        else:
+            self.split.forget(self.log_card)
+        self.log_visible = on
+        self.btn_log.configure(text="Hide activity" if on else "Show activity", kind="chip" if on else "ghost")
+
     def set_status(self, text: str) -> None:
         self.status.configure(text=text)
 
     def set_detail(self, text: str) -> None:
-        if len(text) > 80:
-            text = text[:77] + "…"
+        if len(text) > 52:
+            text = text[:50] + "…"
         self.detail.configure(text=text)
 
     def set_progress(self, index: int, count: int, done: int, total: int) -> None:
         within = (done / total) if total else 0.0
         value = (index + within) / max(count, 1) * 100
         self.progress.configure(mode="determinate", value=value)
-        if total:
-            self.set_detail(f"{done} of {total} songs")
+        self.left_count.configure(text=f"Playlist {index + 1} of {count}")
+        self.right_count.configure(text=f"{done} / {total} songs" if total else "")
         self.root.title(f"{int(value)}%  ·  {core.APP_NAME}")
+
+    def now_syncing(self, index: int, count: int, playlist: core.Playlist) -> None:
+        self.set_status(playlist.name)
+        self.set_detail("Checking for new songs…")
+        art = self.covers.get(self.cfg, playlist, px(48)) if (self.cfg and self.covers.enabled) else None
+        self.now_art.configure(image=art or self.icon_small)
+        self._now_art = art
 
     # ---------- startup / tools ----------
 
     def startup(self) -> None:
         self.log(f"{core.APP_NAME} {core.VERSION} by {core.APP_AUTHOR}", "header")
-        self.set_status("Checking spotDL and FFmpeg…")
+        self.set_status("Getting ready")
+        self.set_detail("Checking spotDL and FFmpeg…")
         self.progress.configure(mode="indeterminate")
         self.progress.start(12)
         self.check_tools(self.after_first_check)
@@ -1665,17 +1573,23 @@ class App:
             SettingsDialog(self).show()
         elif which == "settings-pc":
             SettingsDialog(self, tab="computer").show()
-        elif which == "syncing":
+        elif which == "menu" and self.cfg and self.cfg.playlists:
+            self.tree.selection_set(self.tree.get_children()[0])
+            self.more_menu_open()
+        elif which == "syncing" and self.cfg and self.cfg.playlists:
             self.busy = True
-            self.btn_cancel.pack(side="right")
             self.update_buttons()
-            self.set_status("Playlist 2 of 4  ·  Lo-fi Study Beats")
+            self.update_auto_chip()
+            pl = self.cfg.playlists[1 % len(self.cfg.playlists)]
+            self.now_syncing(1, 4, pl)
             self.set_progress(1, 4, 37, 118)
-            self.set_detail("Artist 3 - Track 38  —  Converting")
+            self.set_detail("Artist 3 - Track 38  ·  Converting")
+            self.show_log(True)
             for text, tag in (("Syncing: Lo-fi Study Beats", "header"), ("Checking for changes…", "info"),
                               ("↓ Artist 1 - Track 36", "ok"), ("↓ Artist 2 - Track 37", "ok"),
                               ("LookupError: No results found for song: Artist 9 - Rare B-Side", "err")):
                 self.log(text, tag)
+            Toast(self, "Auto-sync finished", "12 new songs · 4 playlists")
 
     def check_tools(self, callback: Optional[Callable[[dict], None]] = None) -> None:
         def work():
@@ -1690,12 +1604,9 @@ class App:
             self.tool_status = status
             self.tools = (core.Tools(status["spotdl"], status["spotdl_version"], status["ffmpeg"])
                           if status["spotdl"] and status["ffmpeg"] else None)
-            self.chip_spotdl.set(f"spotDL {status['spotdl_version']}" if status["spotdl"] else "spotDL",
-                                 T.accent if status["spotdl"] else T.danger)
-            self.chip_ffmpeg.set("FFmpeg",
-                                 T.accent if status["ffmpeg"] else T.danger)
-            self.chip_deno.set("Deno",
-                               T.accent if status["deno"] else T.warn)
+            self.chip_spotdl.set("spotDL", T.accent if status["spotdl"] else T.danger)
+            self.chip_ffmpeg.set("FFmpeg", T.accent if status["ffmpeg"] else T.danger)
+            self.chip_deno.set("Deno", T.accent if status["deno"] else T.warn)
             self.update_buttons()
             if callback:
                 callback(status)
@@ -1709,7 +1620,7 @@ class App:
             self.log(f"spotDL {status['spotdl_version']} and FFmpeg are ready.", "ok")
             if not status["deno"]:
                 self.log("! Deno isn't installed. YouTube often blocks downloads without it; "
-                         "click Setup & tools → Deno → Download.", "warn")
+                         "open Setup & tools → Deno → Download.", "warn")
         else:
             missing = [n for n, k in (("spotDL", "spotdl"), ("FFmpeg", "ffmpeg")) if not status[k]]
             self.log(f"! Missing: {', '.join(missing)}. Open Setup & tools to install.", "warn")
@@ -1749,46 +1660,45 @@ class App:
     def render_drive_list(self) -> None:
         for w in self.drive_list.winfo_children():
             w.destroy()
-        self.drive_cards: dict[Path, DriveCard] = {}
-        px = self.st.px
+        self.drive_items = {}
         known = {Path(d.path) for d in self.drives}
         entries = []
         for d in self.drives:
-            sub = d.kind if IS_WINDOWS else f"{d.path}"
+            kind_name = {"removable": "USB drive", "fixed": "Disk", "network": "Network drive",
+                         "volume": "Volume", "mount": "Drive"}.get(d.kind, d.kind.capitalize())
+            sub = f"{kind_name} · {core.human_size(d.free)} free" if d.total else kind_name
             entries.append((Path(d.path), self.drive_name(Path(d.path)), sub,
-                            "folder" if d.kind == "shared folder" else d.kind, d.total, d.free, d.has_config))
+                            "folder" if d.kind == "shared folder" else d.kind, d.has_config))
         for p in self.custom_roots:
             if p in known:
                 continue
             try:
-                usage = shutil.disk_usage(p)
-                total, free = usage.total, usage.free
+                sub = f"Folder · {core.human_size(shutil.disk_usage(p).free)} free"
             except OSError:
-                total = free = 0
-            entries.append((p, p.name or str(p), str(p.parent), "folder", total, free,
-                            (p / core.CONFIG_NAME).is_file()))
-        for path, name, sub, kind, total, free, set_up in entries:
-            cardw = DriveCard(self.drive_list, self, path, name, sub, kind, total, free, set_up)
-            cardw.pack(fill="x", pady=(0, px(6)))
-            self.drive_cards[path] = cardw
+                sub = "Folder"
+            entries.append((p, p.name or str(p), sub, "folder", (p / core.CONFIG_NAME).is_file()))
+        for path, name, sub, kind, set_up in entries:
+            item = DriveItem(self.drive_list, self, path, name, sub, kind, set_up)
+            item.pack(fill="x", pady=(0, px(2)))
+            self.drive_items[path] = item
         self.choices = [e[0] for e in entries]
         current = self.cfg.root if self.cfg else None
-        for path, cardw in self.drive_cards.items():
-            cardw.set_selected(current is not None and path == current)
+        for path, item in self.drive_items.items():
+            if current is not None and path == current:
+                item.set_selected(True)
         if not entries:
             self.drive_hint.configure(text=(
                 "No drives yet. In the Files app, right-click your USB drive and choose “Share with Linux”."
                 if core.IS_CHROMEOS else "No drives found. Plug in a USB drive, SD card or MP3 player."))
-            self.drive_hint.pack(side="bottom", fill="x", padx=px(20), pady=(px(4), 0), before=self.btn_browse)
+            self.drive_hint.pack(fill="x", padx=px(20), pady=(0, px(8)), before=self.drive_list.master.master)
         else:
             self.drive_hint.pack_forget()
 
     def set_drives(self, drives: list[core.Drive], first: bool = False, user: bool = False) -> None:
         old = {str(d.path) for d in self.drives}
-        changed = (old != {str(d.path) for d in drives}
-                   or [(d.free // 2**24, d.has_config) for d in drives] != getattr(self, "_drive_sig", None))
-        self.drives = drives
-        self._drive_sig = [(d.free // 2**24, d.has_config) for d in drives]
+        signature = [(str(d.path), d.free // 2**24, d.has_config) for d in drives]
+        changed = signature != getattr(self, "_drive_sig", None)
+        self.drives, self._drive_sig = drives, signature
         if changed or first or user:
             self.render_drive_list()
         current = self.cfg.root if self.cfg else None
@@ -1805,12 +1715,14 @@ class App:
                     pick = configured[0]
             if pick:
                 self.select_root(pick)
+            else:
+                self.refresh_playlists()
             self.refresh_idle_status()
             return
 
         if current and not current.exists() and not self.busy:
             self.log(f"! {current} was removed.", "warn")
-            Toast(self, "Drive removed", str(current), T.warn)
+            Toast(self, "Drive removed", str(current), "#7a4a12")
             self.cfg = None
             self.refresh_playlists()
         added = [p for p in (str(d.path) for d in drives) if p not in old]
@@ -1823,7 +1735,7 @@ class App:
                 if self.cfg and self.cfg.root == Path(set_up[0].path).resolve():
                     self.start_sync(None, automatic=True)
             elif not self.cfg and len(added) == 1:
-                Toast(self, "Drive connected", self.drive_name(Path(added[0])), T.info)
+                Toast(self, "Drive connected", self.drive_name(Path(added[0])))
                 self.select_root(Path(added[0]))
         if user:
             self.log(f"Found {len(drives)} drive(s).", "faint")
@@ -1879,73 +1791,48 @@ class App:
                 self.log(f"Set up {path} (music folder: {cfg.music_root})", "ok")
                 self.render_drive_list()
         self.cfg = cfg
-        for p, cardw in getattr(self, "drive_cards", {}).items():
-            cardw.set_selected(p.resolve() == path if p.exists() else False)
+        for p, item in self.drive_items.items():
+            try:
+                item.set_selected(p.resolve() == path)
+            except OSError:
+                item.set_selected(False)
         self.settings.last_root = str(path)
         self.settings.save()
         self.update_prune_option()
         self.refresh_playlists()
         self.log(f"Using {path}", "info")
 
-    # ---------- header, tiles and the auto-sync clock ----------
+    # ---------- auto-sync ----------
 
-    def update_header(self) -> None:
-        cfg, px = self.cfg, self.st.px
-        self.storage.delete("all")
-        if not cfg:
-            self.title_lbl.configure(text="No drive selected")
-            self.subtitle_lbl.configure(text="Pick a drive on the left to see and sync its playlists.")
-            self.storage_lbl.configure(text="")
-            for tile in (self.tile_playlists, self.tile_songs, self.tile_last, self.tile_auto):
-                tile.set("—")
-            return
-        self.title_lbl.configure(text=self.drive_name(cfg.root))
-        where = f"music in “{cfg.music_dir}”" if cfg.music_dir else "music at the top of the drive"
-        quality = "" if cfg.bitrate == "auto" else f" {cfg.bitrate}"
-        self.subtitle_lbl.configure(text=f"{cfg.root}  ·  {where}  ·  {cfg.audio_format.upper()}{quality}")
-        try:
-            usage = shutil.disk_usage(cfg.root)
-            used = (usage.total - usage.free) / usage.total if usage.total else 0
-            w = int(self.storage.cget("width"))
-            color = T.danger if used > 0.95 else T.warn if used > 0.85 else T.info
-            self.storage.create_rectangle(0, 0, int(w * used), px(6), fill=color, outline="")
-            self.storage_lbl.configure(text=f"{core.human_size(usage.free)} free of {core.human_size(usage.total)}")
-        except OSError:
-            self.storage_lbl.configure(text="")
-        self.update_tiles()
-
-    def update_tiles(self) -> None:
+    def update_auto_chip(self) -> None:
         cfg = self.cfg
         if not cfg:
+            self.auto_chip.configure(text="Auto-sync")
             return
-        self.tile_playlists.set(str(len(cfg.playlists)))
-        self.tile_songs.set(f"{self.total_songs:,}")
-        last = cfg.last_synced_at() or max(
-            (t for t in (core.parse_time(p.last_synced) for p in cfg.playlists) if t), default=None)
-        problems = cfg.last_result == "problems"
-        self.tile_last.set(core.human_ago(last), "Last synced · had problems" if problems else "Last synced",
-                           T.warn if problems else T.text)
         if cfg.sync_every <= 0:
-            self.tile_auto.set("Off", "Auto-sync · click to set", T.muted)
+            text = "Auto-sync off"
         elif self.busy:
-            self.tile_auto.set("Syncing…", f"Auto-sync {core.human_interval(cfg.sync_every).lower()}", T.accent)
+            text = "Syncing…"
         elif not cfg.playlists:
-            self.tile_auto.set(core.human_interval(cfg.sync_every), "Auto-sync · no playlists yet", T.muted)
+            text = f"Auto-sync {core.human_interval(cfg.sync_every).lower()}"
         else:
             due = cfg.next_sync_at()
             left = int((due - datetime.now()).total_seconds()) if due else 0
             if left <= 0:
-                value = "Due now" if self.tools else "Waiting"
+                text = "Auto-sync due" if self.tools else "Auto-sync waiting"
             elif left >= 3600:
-                value = f"in {left // 3600} h {left % 3600 // 60} min"
+                text = f"Next sync in {left // 3600} h {left % 3600 // 60} min"
             else:
-                value = f"in {left // 60}:{left % 60:02d}"
-            self.tile_auto.set(value, f"Auto-sync {core.human_interval(cfg.sync_every).lower()}", T.accent)
+                text = f"Next sync in {left // 60}:{left % 60:02d}"
+        if text != self.auto_chip._text:
+            self.auto_chip.configure(text=text)
 
     def tick(self) -> None:
         """Runs every second: refresh the countdown and start syncs when due."""
         try:
-            self.update_tiles()
+            self.update_auto_chip()
+            if self.cfg and getattr(self, "banner_meta", None):
+                self.banner.itemconfigure(self.banner_meta, text=self.meta_text())
             self.maybe_auto_sync()
             self.root.after(1000, self.tick)
         except tk.TclError:
@@ -1964,17 +1851,12 @@ class App:
         self.log(f"Auto-sync ({core.human_interval(cfg.sync_every).lower()})", "faint")
         self.start_sync(None, automatic=True)
 
-    def interval_menu(self, event=None) -> None:
+    def interval_menu(self) -> None:
         if not self.cfg:
             return
-        menu = tk.Menu(self.root, tearoff=False)
-        current = tk.IntVar(value=self.cfg.sync_every)
-        for minutes in core.SYNC_INTERVALS:
-            menu.add_radiobutton(label=core.human_interval(minutes), value=minutes, variable=current,
-                                 command=lambda m=minutes: self.set_interval(m))
-        x = self.tile_auto.winfo_rootx()
-        y = self.tile_auto.winfo_rooty() + self.tile_auto.winfo_height()
-        menu.tk_popup(x, y)
+        items = [{"label": core.human_interval(m), "command": (lambda m=m: self.set_interval(m)),
+                  "checked": m == self.cfg.sync_every} for m in core.SYNC_INTERVALS]
+        popup_menu(self.auto_chip, items)
 
     def set_interval(self, minutes: int) -> None:
         if not self.cfg:
@@ -1986,7 +1868,7 @@ class App:
             self.log(f"✖ Couldn't save to the drive: {exc}", "err")
             return
         self.log(f"Auto-sync: {core.human_interval(minutes).lower()} (saved on the drive).", "ok")
-        self.update_tiles()
+        self.update_auto_chip()
 
     # ---------- playlists ----------
 
@@ -1997,8 +1879,12 @@ class App:
             self.sort_key, self.sort_reverse = column, column in ("tracks", "removed", "last")
         self.refresh_playlists()
 
+    def search_text(self) -> str:
+        return self.search.value().strip().lower()
+
     def refresh_playlists(self) -> None:
         self.tree.delete(*self.tree.get_children())
+        self.hover_row = ""
         for col, (text, *_rest) in self.columns.items():
             arrow = (" ↓" if self.sort_reverse else " ↑") if col == self.sort_key else ""
             self.tree.heading(col, text=text + arrow)
@@ -2006,13 +1892,12 @@ class App:
         self.total_songs = 0
         if not cfg:
             self.count_label.configure(text="")
-            if core.IS_CHROMEOS:
-                self.show_empty("No drive selected.\n\nOn a Chromebook, open the Files app, right-click your USB drive\n"
-                                "and choose “Share with Linux”. It then appears on the left.")
-            else:
-                self.show_empty("No drive selected.\n\nPlug in a USB drive, SD card or MP3 player and pick it on the left.")
+            self.show_empty("No drive selected\n\n" + (
+                "On a Chromebook, open the Files app, right-click your USB drive\n"
+                "and choose “Share with Linux”. It then appears on the left."
+                if core.IS_CHROMEOS else "Plug in a USB drive, SD card or MP3 player and pick it on the left."))
             self.update_buttons()
-            self.update_header()
+            self.draw_banner()
             self.refresh_idle_status()
             return
         rows = []
@@ -2027,11 +1912,10 @@ class App:
         keys = {"name": lambda r: r[1].name.lower(), "tracks": lambda r: r[2],
                 "removed": lambda r: r[3], "last": lambda r: r[1].last_synced or ""}
         rows.sort(key=keys[self.sort_key], reverse=self.sort_reverse)
-        for pos, (i, p, tracks, pending) in enumerate(rows):
-            tags = ["even" if pos % 2 else "odd"] + (["pending"] if pending else [])
+        for i, p, tracks, pending in rows:
             extra = {"image": self.covers.get(cfg, p)} if self.covers.enabled else {}
             last = core.human_ago(core.parse_time(p.last_synced)) if p.last_synced else "Never"
-            self.tree.insert("", "end", iid=str(i), tags=tags, values=(
+            self.tree.insert("", "end", iid=str(i), tags=["pending"] if pending else [], values=(
                 p.name, f"{tracks:,}", f"{pending} kept" if pending else "—", last), **extra)
         n = len(cfg.playlists)
         self.count_label.configure(text=(f"{len(rows)} of {n}" if query else f"{n} on this drive") if n else "")
@@ -2040,9 +1924,9 @@ class App:
         elif n:
             self.show_empty("No playlists match your search.")
         else:
-            self.show_empty("No playlists on this drive yet.\n\nClick “+ Add playlist” and paste a Spotify playlist link.")
+            self.show_empty("Let's add your first playlist\n\nClick “Add playlist” and paste a Spotify playlist link.")
         self.update_buttons()
-        self.update_header()
+        self.draw_banner()
         self.refresh_idle_status()
 
     def refresh_thumbs(self) -> None:
@@ -2052,9 +1936,23 @@ class App:
             index = int(iid)
             if index < len(self.cfg.playlists):
                 self.tree.item(iid, image=self.covers.get(self.cfg, self.cfg.playlists[index]))
+        self.draw_banner()
+
+    def on_row_hover(self, event) -> None:
+        self.set_hover_row(self.tree.identify_row(event.y))
+
+    def set_hover_row(self, iid: str) -> None:
+        if iid == self.hover_row:
+            return
+        selected = set(self.tree.selection())
+        for row, add in ((self.hover_row, False), (iid, True)):
+            if row and self.tree.exists(row) and not (add and row in selected):
+                tags = [t for t in self.tree.item(row, "tags") if t != "hover"]
+                self.tree.item(row, tags=tags + (["hover"] if add else []))
+        self.hover_row = iid
 
     def update_prune_option(self) -> None:
-        """The clean-up checkbox starts from the drive's setting."""
+        """The clean-up switch starts from the drive's setting."""
         policy = self.cfg.removed_songs if self.cfg else "keep"
         self.prune_var.set(policy in ("ask", "delete"))
         self.chk_prune.configure(text="Clean up removed songs" + (" (auto)" if policy == "delete" else ""))
@@ -2064,7 +1962,7 @@ class App:
 
     def show_empty(self, text: str) -> None:
         self.empty.configure(text=text)
-        self.empty.place(relx=0.5, rely=0.5, anchor="center")
+        self.empty.place(relx=0.5, rely=0.45, anchor="center")
 
     def selected(self) -> list[core.Playlist]:
         if not self.cfg:
@@ -2086,39 +1984,63 @@ class App:
 
         enable(self.btn_add, idle and has_cfg)
         enable(self.btn_more, sel == 1)
-        enable(self.btn_sync_all, idle and has_cfg and bool(self.cfg and self.cfg.playlists))
+        enable(self.btn_sync_all, self.busy or (has_cfg and bool(self.cfg and self.cfg.playlists)))
         enable(self.btn_sync_sel, idle and sel > 0)
-        enable(self.chk_prune, idle)
+        enable(self.chk_prune, idle and has_cfg)
         enable(self.btn_open_drive, has_cfg)
         enable(self.btn_drive_settings, idle and has_cfg)
+        enable(self.auto_chip, idle and has_cfg)
         enable(self.btn_rescan, idle)
         enable(self.btn_browse, idle)
-        self.more_menu.delete(0, "end")
-        if sel == 1:
-            self.fill_playlist_menu(self.more_menu, self.selected()[0])
-
-    def fill_playlist_menu(self, menu: tk.Menu, playlist: core.Playlist) -> None:
-        state = "disabled" if self.busy else "normal"
-        menu.add_command(label="Sync this playlist", command=lambda: self.start_sync([playlist]), state=state)
-        menu.add_command(label="Open folder", command=self.open_selected)
-        menu.add_command(label="Open in Spotify", command=lambda: webbrowser.open(playlist.url))
-        menu.add_command(label="Copy Spotify link", command=lambda: self.copy(playlist.url))
-        menu.add_separator()
-        menu.add_command(label="Rename folder…", command=self.rename_selected, state=state)
-        menu.add_command(label="Remove…", command=self.remove_selected, state=state)
+        self.btn_sync_all.icon = icon_stop if self.busy else icon_sync
+        self.btn_sync_all.configure(kind="play")
+        self.sync_tip.text = "Stop syncing" if self.busy else "Sync every playlist on this drive now (F5)"
 
     def refresh_idle_status(self) -> None:
         if self.busy:
             return
+        self.left_count.configure(text="")
+        self.right_count.configure(text="")
+        self.now_art.configure(image=self.icon_small)
         if not self.tools and self.tool_status:
-            self.set_status("spotDL or FFmpeg is missing  ·  open Setup & tools")
+            self.set_status("Helper tools missing")
+            self.set_detail("Open Setup & tools to install spotDL and FFmpeg")
         elif not self.cfg:
-            self.set_status("Choose a drive to get started")
+            self.set_status("No drive selected")
+            self.set_detail("Choose a drive to get started")
         elif not self.cfg.playlists:
-            self.set_status("Add a playlist to get started")
+            self.set_status(self.drive_name(self.cfg.root))
+            self.set_detail("Add a playlist to get started")
         else:
-            self.set_status("Ready")
+            self.set_status(self.drive_name(self.cfg.root))
+            self.set_detail("Ready to sync")
         self.root.title(core.APP_NAME)
+
+    def playlist_menu_items(self, playlist: core.Playlist) -> list:
+        busy = self.busy
+        return [
+            {"label": "Sync this playlist", "command": lambda: self.start_sync([playlist]), "enabled": not busy},
+            {"label": "Open folder", "command": self.open_selected},
+            {"label": "Open in Spotify", "command": lambda: webbrowser.open(playlist.url)},
+            {"label": "Copy Spotify link", "command": lambda: self.copy(playlist.url)},
+            "-",
+            {"label": "Rename folder…", "command": self.rename_selected, "enabled": not busy},
+            {"label": "Remove…", "command": self.remove_selected, "enabled": not busy, "danger": True},
+        ]
+
+    def more_menu_open(self) -> None:
+        sel = self.selected()
+        if len(sel) == 1:
+            popup_menu(self.btn_more, self.playlist_menu_items(sel[0]), min_width=px(220))
+
+    def context_menu(self, event) -> None:
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        if iid not in self.tree.selection():
+            self.tree.selection_set(iid)
+        popup_menu(self.tree, self.playlist_menu_items(self.selected()[0]), x=event.x_root, y=event.y_root,
+                   min_width=px(220))
 
     def add_playlist(self) -> None:
         if self.busy or not self.cfg:
@@ -2136,6 +2058,7 @@ class App:
         self.refresh_playlists()
         index = self.cfg.playlists.index(playlist)
         self.tree.selection_set(str(index))
+        Toast(self, "Added to your drive", playlist.name)
         if sync_now:
             self.start_sync([playlist])
 
@@ -2181,22 +2104,18 @@ class App:
             folder.mkdir(parents=True, exist_ok=True)
             open_path(folder)
 
-    def context_menu(self, event) -> None:
-        iid = self.tree.identify_row(event.y)
-        if not iid:
-            return
-        if iid not in self.tree.selection():
-            self.tree.selection_set(iid)
-        menu = tk.Menu(self.root, tearoff=False)
-        self.fill_playlist_menu(menu, self.selected()[0])
-        menu.tk_popup(event.x_root, event.y_root)
-
     def copy(self, text: str) -> None:
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
-        self.log("Link copied.", "faint")
+        Toast(self, "Link copied to clipboard", seconds=3)
 
     # ---------- syncing ----------
+
+    def sync_button(self) -> None:
+        if self.busy:
+            self.cancel_sync()
+        else:
+            self.start_sync(None)
 
     def start_sync(self, playlists: Optional[list[core.Playlist]], automatic: bool = False) -> None:
         if self.busy or not self.cfg:
@@ -2216,14 +2135,14 @@ class App:
         self.automatic = automatic
         self.new_songs = 0
         self.sync_ui = GuiUI(self)
-        self.btn_cancel.pack(side="right")
         self.update_buttons()
-        self.update_tiles()
+        self.update_auto_chip()
         self.progress.configure(mode="determinate", value=0)
-        self.set_status("Auto-sync starting…" if automatic else "Starting…")
+        self.set_status("Auto-sync" if automatic else "Syncing")
+        self.set_detail("Starting…")
         prune, yes = (self.prune_var.get(), False) if not automatic else self.cfg.unattended_cleanup()
-        cfg, tools, ui, settings, count = self.cfg, self.tools, self.sync_ui, self.settings, len(targets)
-        self.sync_count = count
+        cfg, tools, ui, settings = self.cfg, self.tools, self.sync_ui, self.settings
+        self.sync_count = len(targets)
 
         def work():
             return core.sync_many(tools, cfg, targets, prune, yes, ui, settings)
@@ -2234,21 +2153,28 @@ class App:
         cancelled = bool(self.sync_ui and self.sync_ui.cancelled)
         self.busy = False
         self.sync_ui = None
-        self.btn_cancel.pack_forget()
         self.progress.configure(value=0 if cancelled else 100)
-        self.set_detail("")
         self.refresh_playlists()
+        self.update_auto_chip()
         songs = f"{self.new_songs} new song{'s' if self.new_songs != 1 else ''}"
         lists = f"{self.sync_count} playlist{'s' if self.sync_count != 1 else ''}"
+        self.now_art.configure(image=self.icon_small)
         if cancelled:
-            self.set_status("Stopped. Sync again to pick up where it left off.")
+            self.set_status("Sync stopped")
+            self.set_detail("Sync again to pick up where it left off")
         elif success:
-            self.set_status(f"✔ Synced {lists} · {songs}. You can safely eject the drive.")
+            self.set_status(f"Synced {lists}")
+            self.set_detail(f"{songs} · you can safely eject the drive")
             if self.new_songs or not self.automatic:
                 Toast(self, "Auto-sync finished" if self.automatic else "Sync finished", f"{songs} · {lists}")
         else:
-            self.set_status("Finished with problems  ·  see Activity")
-            Toast(self, "Sync finished with problems", "Some songs couldn't be downloaded. See Activity.", T.warn)
+            self.set_status("Finished with problems")
+            self.set_detail("Some songs couldn't be downloaded · see Activity")
+            self.show_log(True)
+            Toast(self, "Sync finished with problems", "Some songs couldn't be downloaded. See Activity.",
+                  "#7a4a12")
+        self.left_count.configure(text="")
+        self.right_count.configure(text="")
         self.root.title(core.APP_NAME)
         try:
             self.root.bell()
@@ -2257,7 +2183,7 @@ class App:
 
     def cancel_sync(self) -> None:
         if self.sync_ui:
-            self.set_status("Stopping…")
+            self.set_detail("Stopping…")
             self.sync_ui.cancel()
 
     # ---------- dialogs ----------
@@ -2275,10 +2201,7 @@ class App:
             self.log("Settings saved.", "ok")
             if self.cfg:
                 self.update_prune_option()
-                self.update_header()
-
-    def open_drive_settings(self) -> None:
-        self.open_settings()
+                self.refresh_playlists()
 
     def on_close(self) -> None:
         if self.busy and not self.smoke_test:
@@ -2288,6 +2211,23 @@ class App:
             if self.sync_ui:
                 self.sync_ui.cancel()
         self.root.destroy()
+
+
+class SideTool(tk.Frame):
+    """Status of a helper tool in the sidebar: dot + name."""
+
+    def __init__(self, parent, text: str, on_click):
+        super().__init__(parent, bg=parent.cget("bg"), cursor="hand2")
+        self.dot = Dot(self, parent.cget("bg"), size=8)
+        self.dot.pack(side="left", padx=(0, px(6)))
+        self.text = tk.Label(self, text=text, bg=parent.cget("bg"), fg=T.muted, font=F["small"])
+        self.text.pack(side="left")
+        for w in (self, self.dot, self.text):
+            w.bind("<Button-1>", lambda e: on_click())
+
+    def set(self, text: str, color: str) -> None:
+        self.dot.configure(fg=color)
+        self.text.configure(text=text, fg=T.text if color == T.accent else T.muted)
 
 
 def run_gui(path: Optional[str] = None, smoke_test: Optional[float] = None) -> int:
