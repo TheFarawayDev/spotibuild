@@ -268,6 +268,18 @@ def main() -> int:
     assert "--lyrics" in cmd and "musixmatch" not in cmd, cmd
     print("[ok] speed: unchanged playlists skip spotDL, metadata cache, preload, 8 at once, no lyrics lookups")
 
+    # Rate limits: the right advice with or without own keys, ease off, give up on long bans
+    st = core.AppSettings()
+    assert "Adding your own" in core.rate_limit_message(st, 30)
+    st.client_id, st.client_secret = "id", "secret"
+    msg = core.rate_limit_message(st, 30)
+    assert "your keys" in msg and "Adding your own" not in msg, msg
+    assert "about 24 hours" in core.rate_limit_message(st, 86400)
+    st.slow_until = (core.datetime.now() + core.timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S")
+    args = st.spotdl_args()
+    assert args[args.index("--threads") + 1] == "2", args
+    print("[ok] rate limits: advice fits whether you have your own keys; fewer look-ups at once afterwards")
+
     print("All engine tests passed.")
     return 0
 

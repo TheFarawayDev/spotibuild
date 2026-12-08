@@ -1,5 +1,5 @@
-MusicDriveSync for macOS
-========================
+SpotiBuild for macOS
+====================
 Keeps your Spotify playlists synced onto USB drives, SD cards and MP3
 players. Each playlist gets its own folder; later syncs only download
 what's new.
@@ -7,14 +7,26 @@ what's new.
 Pick the right download: "AppleSilicon" for M1/M2/M3/M4 Macs,
 "Intel" for older Intel Macs (Apple menu -> About This Mac -> Chip).
 
-START
------
-1. Drag MusicDriveSync.app into your Applications folder.
+INSTALL
+-------
+Double-click "Install SpotiBuild.command". It copies SpotiBuild into
+Applications (or your own Applications folder), clears macOS's
+"downloaded from the internet" block and offers to open it.
+If macOS won't run the .command file, right-click it -> Open -> Open.
+
+Or by hand:
+1. Drag SpotiBuild.app into your Applications folder.
 2. Open it. The app isn't notarized by Apple, so the first time macOS
    blocks it: open System Settings -> Privacy & Security, scroll down
-   and click "Open Anyway" next to MusicDriveSync, then open it again.
-   (Or in Terminal:  xattr -dr com.apple.quarantine /Applications/MusicDriveSync.app)
-3. Your drives appear under DRIVE (anything in /Volumes).
+   and click "Open Anyway" next to SpotiBuild, then open it again.
+   (Or in Terminal:  xattr -dr com.apple.quarantine /Applications/SpotiBuild.app)
+Your drives appear on the left (anything in /Volumes).
+
+UNINSTALL
+---------
+Double-click "Uninstall SpotiBuild.command" (or drag SpotiBuild from
+Applications to the Bin). The script also offers to delete your settings.
+Your drives and their music are never touched.
 
 FIRST TIME: HELPER TOOLS
 ------------------------

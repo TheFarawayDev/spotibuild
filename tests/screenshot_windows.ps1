@@ -1,5 +1,5 @@
 # Starts the built exe in smoke-test mode and screenshots the desktop.
-# Usage (from repo root):  pwsh tests/screenshot_windows.ps1 dist\MusicDriveSync.exe
+# Usage (from repo root):  pwsh tests/screenshot_windows.ps1 dist\SpotiBuild.exe
 param([Parameter(Mandatory = $true)][string]$Exe)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing

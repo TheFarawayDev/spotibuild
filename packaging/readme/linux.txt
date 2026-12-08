@@ -1,5 +1,5 @@
-MusicDriveSync for Linux
-========================
+SpotiBuild for Linux
+====================
 Keeps your Spotify playlists synced onto USB drives, SD cards and MP3
 players. Each playlist gets its own folder; later syncs only download
 what's new.
@@ -12,9 +12,16 @@ INSTALL
 -------
 In a terminal, in the unzipped folder:
     bash install.sh
-This adds MusicDriveSync to your app menu and offers to install the
+This adds SpotiBuild to your app menu and offers to install the
 helper tools (spotDL, FFmpeg, Deno) for you. To run it without
-installing:  ./MusicDriveSync     Remove later with: bash install.sh --uninstall
+installing:  ./SpotiBuild
+
+UNINSTALL
+---------
+    bash uninstall.sh                  (in this folder), or any time:
+    bash ~/.local/share/SpotiBuild/uninstall.sh
+It asks whether to delete your settings too (add --purge to do so without
+asking). Your drives and their music are never touched.
 
 Drives mounted under /media, /run/media or /mnt show up automatically.
 

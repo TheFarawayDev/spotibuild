@@ -53,7 +53,7 @@ def main(root: Path) -> None:
         playlists.append({"url": f"https://open.spotify.com/playlist/{pid}", "folder": name,
                           "name": name, "added": "2026-12-01 12:00", "last_synced": last})
     (root / ".music_drive_sync.json").write_text(json.dumps({
-        "app": "MusicDriveSync", "config_version": 1, "music_dir": "Music", "audio_format": "mp3",
+        "app": "SpotiBuild", "config_version": 1, "music_dir": "Music", "audio_format": "mp3",
         "output_template": "{artists} - {title}.{output-ext}", "extra_spotdl_args": [],
         "last_synced": (datetime.now() - timedelta(minutes=2, seconds=13)).strftime("%Y-%m-%dT%H:%M:%S"),
         "last_result": "ok", "sync_every": 5, "device": "mp3player", "player_order": True, "small_art": True,

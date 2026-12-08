@@ -1,14 +1,14 @@
-# MusicDriveSync CI: tests, per-platform builds, compatibility checks, releases.
+# SpotiBuild CI: tests, per-platform builds, compatibility checks, releases.
 #
 #   pull request / push to main  -> tests on Windows + Linux (cheap)
 #   push to main with a new VERSION in playlist_drive_sync.py
 #   push a tag v1.2.3, or "Run workflow"
 #                                -> also builds every platform, tests the built apps
 #                                   (incl. a simulated Chromebook), and makes zips:
-#        MusicDriveSync-Windows-x64.zip
-#        MusicDriveSync-macOS-AppleSilicon.zip   MusicDriveSync-macOS-Intel.zip
-#        MusicDriveSync-Linux-x64.zip            MusicDriveSync-Linux-arm64.zip
-#        MusicDriveSync-Chromebook.zip           (Intel/AMD + ARM in one)
+#        SpotiBuild-Windows-x64.zip
+#        SpotiBuild-macOS-AppleSilicon.zip   SpotiBuild-macOS-Intel.zip
+#        SpotiBuild-Linux-x64.zip            SpotiBuild-Linux-arm64.zip
+#        SpotiBuild-Chromebook.zip           (Intel/AMD + ARM in one)
 #      A new VERSION or a tag publishes them on the Releases page.
 #
 # macOS minutes cost 10x and Windows 2x on private repos, so full builds only run
@@ -113,29 +113,44 @@ jobs:
         run: python tools/stamp_build.py
       - run: python -m pip install --upgrade pip -r requirements-build.txt
       - name: Build
-        run: pyinstaller --onefile --windowed --clean --noconfirm --name MusicDriveSync --icon assets/icon.ico --hidden-import PIL._tkinter_finder playlist_drive_sync.py
+        run: pyinstaller --onefile --windowed --clean --noconfirm --name SpotiBuild --icon assets/icon.ico --hidden-import PIL._tkinter_finder playlist_drive_sync.py
       - name: Built app passes the command-line tests
-        run: python tests/integration_test.py dist/MusicDriveSync.exe
+        run: python tests/integration_test.py dist/SpotiBuild.exe
       - name: Window opens (screenshots)
         shell: pwsh
-        run: ./tests/screenshot_windows.ps1 dist\MusicDriveSync.exe
+        run: ./tests/screenshot_windows.ps1 dist\SpotiBuild.exe
       - name: Built app finds a real spotDL, FFmpeg and Deno
         shell: bash
         run: |
           python -m pip install spotdl
           echo n | spotdl --download-ffmpeg || true
           echo n | spotdl --download-deno || true
-          ./dist/MusicDriveSync.exe --check --no-color
+          ./dist/SpotiBuild.exe --check --no-color
       - name: Zip
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force pkg/MusicDriveSync | Out-Null
-          Copy-Item dist/MusicDriveSync.exe pkg/MusicDriveSync/
-          Get-Content packaging/readme/windows.txt, packaging/readme/common.txt | Set-Content pkg/MusicDriveSync/README.txt
-          Compress-Archive -Path pkg/MusicDriveSync -DestinationPath MusicDriveSync-Windows-x64.zip
+          New-Item -ItemType Directory -Force pkg/SpotiBuild | Out-Null
+          Copy-Item dist/SpotiBuild.exe pkg/SpotiBuild/
+          Copy-Item packaging/windows/* pkg/SpotiBuild/
+          Get-Content packaging/readme/windows.txt, packaging/readme/common.txt | Set-Content pkg/SpotiBuild/README.txt
+          Compress-Archive -Path pkg/SpotiBuild -DestinationPath SpotiBuild-Windows-x64.zip
+      - name: Installer and uninstaller work
+        shell: pwsh
+        run: |
+          ./pkg/SpotiBuild/install.ps1 -Quiet -NoDesktop
+          $dest = Join-Path $env:LOCALAPPDATA "Programs\SpotiBuild"
+          if (-not (Test-Path "$dest\SpotiBuild.exe")) { throw "exe not installed" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\SpotiBuild.lnk")) { throw "no Start menu shortcut" }
+          $key = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SpotiBuild"
+          Write-Host "Registered: $($key.DisplayName) $($key.DisplayVersion) by $($key.Publisher)"
+          & "$dest\uninstall.ps1" -Quiet
+          Start-Sleep -Seconds 5
+          if (Test-Path "$dest") { throw "install folder left behind" }
+          if (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SpotiBuild") { throw "Apps entry left behind" }
+          Write-Host "Install and uninstall OK"
       - uses: actions/upload-artifact@v7
         with:
-          path: MusicDriveSync-Windows-x64.zip
+          path: SpotiBuild-Windows-x64.zip
           archive: false
       - uses: actions/upload-artifact@v7
         if: always()
@@ -178,19 +193,19 @@ jobs:
       - run: python -m pip install --upgrade pip -r requirements-build.txt
       - name: Engine tests
         run: python tests/test_engine.py
-      - name: Build MusicDriveSync.app
+      - name: Build SpotiBuild.app
         run: >
-          pyinstaller --onedir --windowed --clean --noconfirm --name MusicDriveSync
-          --icon assets/icon.png --osx-bundle-identifier com.thefarawaydev.musicdrivesync
+          pyinstaller --onedir --windowed --clean --noconfirm --name SpotiBuild
+          --icon assets/icon.png --osx-bundle-identifier com.thefarawaydev.spotibuild
           --hidden-import PIL._tkinter_finder playlist_drive_sync.py
       - name: Built app passes the command-line tests
-        run: python tests/integration_test.py dist/MusicDriveSync.app/Contents/MacOS/MusicDriveSync
+        run: python tests/integration_test.py dist/SpotiBuild.app/Contents/MacOS/SpotiBuild
       - name: Window opens (screenshot)
         run: |
           mkdir -p screenshots
           DEMO="$(mktemp -d)"; python tests/make_demo_drive.py "$DEMO"
           export MUSICDRIVESYNC_SPOTDL="[\"$(which python)\",\"$PWD/tests/fake_spotdl.py\"]" MUSICDRIVESYNC_FFMPEG="$(which python)"
-          dist/MusicDriveSync.app/Contents/MacOS/MusicDriveSync --path "$DEMO" --smoke-test 10 &
+          dist/SpotiBuild.app/Contents/MacOS/SpotiBuild --path "$DEMO" --smoke-test 10 &
           PID=$!; sleep 7
           screencapture -x screenshots/macos-${{ matrix.label }}.png || echo "screencapture unavailable"
           wait $PID
@@ -199,16 +214,17 @@ jobs:
           python -m pip install spotdl
           echo n | spotdl --download-ffmpeg || true
           echo n | spotdl --download-deno || true
-          dist/MusicDriveSync.app/Contents/MacOS/MusicDriveSync --check --no-color
+          dist/SpotiBuild.app/Contents/MacOS/SpotiBuild --check --no-color
       - name: Zip (ditto keeps the app's signature and links intact)
         run: |
-          mkdir -p pkg/MusicDriveSync
-          ditto dist/MusicDriveSync.app pkg/MusicDriveSync/MusicDriveSync.app
-          cat packaging/readme/macos.txt packaging/readme/common.txt > pkg/MusicDriveSync/README.txt
-          ditto -c -k --keepParent pkg/MusicDriveSync MusicDriveSync-macOS-${{ matrix.label }}.zip
+          mkdir -p pkg/SpotiBuild
+          ditto dist/SpotiBuild.app pkg/SpotiBuild/SpotiBuild.app
+          cp packaging/macos/*.command pkg/SpotiBuild/ && chmod +x pkg/SpotiBuild/*.command
+          cat packaging/readme/macos.txt packaging/readme/common.txt > pkg/SpotiBuild/README.txt
+          ditto -c -k --keepParent pkg/SpotiBuild SpotiBuild-macOS-${{ matrix.label }}.zip
       - uses: actions/upload-artifact@v7
         with:
-          path: MusicDriveSync-macOS-${{ matrix.label }}.zip
+          path: SpotiBuild-macOS-${{ matrix.label }}.zip
           archive: false
       - uses: actions/upload-artifact@v7
         if: always()
@@ -243,13 +259,13 @@ jobs:
       # Debian 11 is end-of-life, so no apt here; the window is checked in linux-compat.
       - run: python -m pip install --upgrade pip -r requirements-build.txt
       - name: Build
-        run: pyinstaller --onefile --windowed --clean --noconfirm --name MusicDriveSync --hidden-import PIL._tkinter_finder playlist_drive_sync.py
+        run: pyinstaller --onefile --windowed --clean --noconfirm --name SpotiBuild --hidden-import PIL._tkinter_finder playlist_drive_sync.py
       - name: Built app passes the command-line tests
-        run: python tests/integration_test.py dist/MusicDriveSync
+        run: python tests/integration_test.py dist/SpotiBuild
       - uses: actions/upload-artifact@v7
         with:
           name: bin-linux-${{ matrix.arch }}
-          path: dist/MusicDriveSync
+          path: dist/SpotiBuild
           if-no-files-found: error
 
   # The built Linux app on clean installs of common distros. The Debian 12 runs
@@ -280,22 +296,31 @@ jobs:
         with:
           name: bin-linux-${{ matrix.arch }}
           path: dist
-      - run: chmod +x dist/MusicDriveSync && dist/MusicDriveSync --version
+      - run: chmod +x dist/SpotiBuild && dist/SpotiBuild --version
       - name: Built app passes the command-line tests
-        run: python3 tests/integration_test.py dist/MusicDriveSync
+        run: python3 tests/integration_test.py dist/SpotiBuild
       - name: Installer sets up the app and helper tools
         if: matrix.chromebook
         run: |
-          mkdir -p pkg && cp dist/MusicDriveSync packaging/linux/install.sh pkg/ && cp assets/icon.png pkg/musicdrivesync.png
+          mkdir -p pkg && cp dist/SpotiBuild packaging/linux/install.sh packaging/linux/uninstall.sh pkg/
+          cp assets/icon.png pkg/spotibuild.png
           echo y | bash pkg/install.sh
-          test -x "$HOME/.local/bin/MusicDriveSync"
-          test -f "$HOME/.local/share/applications/musicdrivesync.desktop"
-          "$HOME/.local/bin/MusicDriveSync" --check --no-color
+          test -x "$HOME/.local/bin/SpotiBuild"
+          test -f "$HOME/.local/share/applications/spotibuild.desktop"
+          test -x "$HOME/.local/share/SpotiBuild/uninstall.sh"
+          "$HOME/.local/bin/SpotiBuild" --check --no-color
+      - name: Uninstaller removes it again (then reinstall for the next steps)
+        if: matrix.chromebook
+        run: |
+          bash "$HOME/.local/share/SpotiBuild/uninstall.sh" --yes
+          test ! -e "$HOME/.local/bin/SpotiBuild"
+          test ! -e "$HOME/.local/share/applications/spotibuild.desktop"
+          bash pkg/install.sh --no-tools
       - name: Window opens on a minimal system (screenshots)
         if: matrix.chromebook
         run: |
           DEBIAN_FRONTEND=noninteractive apt-get install -y -q xvfb python3-pil
-          SCREENSHOT_PYTHON=python3 SCREENSHOT_DIR=screenshots/chromebook-${{ matrix.arch }} tests/screenshot_linux.sh dist/MusicDriveSync
+          SCREENSHOT_PYTHON=python3 SCREENSHOT_DIR=screenshots/chromebook-${{ matrix.arch }} tests/screenshot_linux.sh dist/SpotiBuild
       - uses: actions/upload-artifact@v7
         if: always() && matrix.chromebook
         with:
@@ -317,43 +342,43 @@ jobs:
       # Zips uploaded with archive:false are fetched one by one, by file name.
       - uses: actions/download-artifact@v8
         with:
-          name: MusicDriveSync-Windows-x64.zip
+          name: SpotiBuild-Windows-x64.zip
           path: out
           skip-decompress: true   # keep the zip as a zip
       - uses: actions/download-artifact@v8
         with:
-          name: MusicDriveSync-macOS-AppleSilicon.zip
+          name: SpotiBuild-macOS-AppleSilicon.zip
           path: out
           skip-decompress: true   # keep the zip as a zip
       - uses: actions/download-artifact@v8
         with:
-          name: MusicDriveSync-macOS-Intel.zip
+          name: SpotiBuild-macOS-Intel.zip
           path: out
           skip-decompress: true   # keep the zip as a zip
       - name: Make Linux and Chromebook zips
         run: |
           set -euo pipefail
           for arch in x64 arm64; do
-            d="linux-$arch/MusicDriveSync"; mkdir -p "$d"
-            cp "artifacts/bin-linux-$arch/MusicDriveSync" "$d/"
-            cp packaging/linux/install.sh "$d/"; cp assets/icon.png "$d/musicdrivesync.png"
+            d="linux-$arch/SpotiBuild"; mkdir -p "$d"
+            cp "artifacts/bin-linux-$arch/SpotiBuild" "$d/"
+            cp packaging/linux/install.sh packaging/linux/uninstall.sh "$d/"; cp assets/icon.png "$d/spotibuild.png"
             cat packaging/readme/linux.txt packaging/readme/common.txt > "$d/README.txt"
-            chmod +x "$d/MusicDriveSync" "$d/install.sh"
-            (cd "linux-$arch" && zip -r -9 "../out/MusicDriveSync-Linux-$arch.zip" MusicDriveSync)
+            chmod +x "$d/SpotiBuild" "$d/install.sh" "$d/uninstall.sh"
+            (cd "linux-$arch" && zip -r -9 "../out/SpotiBuild-Linux-$arch.zip" SpotiBuild)
           done
-          d=chromebook/MusicDriveSync; mkdir -p "$d/bin/x86_64" "$d/bin/aarch64"
-          cp artifacts/bin-linux-x64/MusicDriveSync "$d/bin/x86_64/"
-          cp artifacts/bin-linux-arm64/MusicDriveSync "$d/bin/aarch64/"
-          cp packaging/linux/install.sh "$d/"; cp assets/icon.png "$d/musicdrivesync.png"
+          d=chromebook/SpotiBuild; mkdir -p "$d/bin/x86_64" "$d/bin/aarch64"
+          cp artifacts/bin-linux-x64/SpotiBuild "$d/bin/x86_64/"
+          cp artifacts/bin-linux-arm64/SpotiBuild "$d/bin/aarch64/"
+          cp packaging/linux/install.sh packaging/linux/uninstall.sh "$d/"; cp assets/icon.png "$d/spotibuild.png"
           cat packaging/readme/chromebook.txt packaging/readme/common.txt > "$d/README.txt"
-          chmod +x "$d"/bin/*/MusicDriveSync "$d/install.sh"
-          (cd chromebook && zip -r -9 ../out/MusicDriveSync-Chromebook.zip MusicDriveSync)
+          chmod +x "$d"/bin/*/SpotiBuild "$d/install.sh" "$d/uninstall.sh"
+          (cd chromebook && zip -r -9 ../out/SpotiBuild-Chromebook.zip SpotiBuild)
           ls -la out
           test "$(ls out/*.zip | wc -l)" -eq 6 || { echo "::error::Expected 6 zips"; exit 1; }
       - name: Upload zips
         uses: actions/upload-artifact@v7
         with:
-          name: MusicDriveSync-all-platforms
+          name: SpotiBuild-all-platforms
           path: out/*.zip
       - name: Publish GitHub Release
         if: needs.plan.outputs.release == 'true'
@@ -361,7 +386,7 @@ jobs:
         with:
           tag_name: ${{ needs.plan.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: MusicDriveSync ${{ needs.plan.outputs.tag }}
+          name: SpotiBuild ${{ needs.plan.outputs.tag }}
           files: out/*.zip
           fail_on_unmatched_files: true
           overwrite_files: true
@@ -372,11 +397,11 @@ jobs:
 
             | Computer | Download |
             |---|---|
-            | Windows 10/11 | `MusicDriveSync-Windows-x64.zip` |
-            | Mac with Apple chip (M1–M4) | `MusicDriveSync-macOS-AppleSilicon.zip` |
-            | Mac with Intel chip | `MusicDriveSync-macOS-Intel.zip` |
-            | Chromebook (Intel, AMD or ARM) | `MusicDriveSync-Chromebook.zip` |
-            | Linux PC | `MusicDriveSync-Linux-x64.zip` |
-            | Linux on ARM (e.g. Raspberry Pi 64-bit) | `MusicDriveSync-Linux-arm64.zip` |
+            | Windows 10/11 | `SpotiBuild-Windows-x64.zip` |
+            | Mac with Apple chip (M1–M4) | `SpotiBuild-macOS-AppleSilicon.zip` |
+            | Mac with Intel chip | `SpotiBuild-macOS-Intel.zip` |
+            | Chromebook (Intel, AMD or ARM) | `SpotiBuild-Chromebook.zip` |
+            | Linux PC | `SpotiBuild-Linux-x64.zip` |
+            | Linux on ARM (e.g. Raspberry Pi 64-bit) | `SpotiBuild-Linux-arm64.zip` |
 
             On first run, the app's **Setup & tools** screen installs spotDL, FFmpeg and Deno.

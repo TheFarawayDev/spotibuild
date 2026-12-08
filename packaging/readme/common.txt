@@ -55,8 +55,8 @@ Click the eject button (top right of the playlist area) before
 unplugging; the player refreshes its music library when it's unplugged.
 Bluetooth headphones are paired on the player itself.
 
-Command line:  MusicDriveSync --path <drive> --device mp3player
-               MusicDriveSync --path <drive> --sync-all --eject
+Command line:  SpotiBuild --path <drive> --device mp3player
+               SpotiBuild --path <drive> --sync-all --eject
 
 
 SETTINGS
@@ -85,15 +85,15 @@ This computer:
 
 COMMAND LINE (optional, for scripts and scheduled tasks)
 --------------------------------------------------------
-  MusicDriveSync --path <drive> --sync-all          sync, using the drive's settings
-  MusicDriveSync --path <drive> --sync-all --prune --yes   also delete removed songs
-  MusicDriveSync --path <drive> --add <link> [--folder "Name"]
-  MusicDriveSync --path <drive> --watch              keep syncing on the drive's schedule
-  MusicDriveSync --path <drive> --every 15           set the auto-sync interval (0 = off)
-  MusicDriveSync --path <drive> --device mp3player   set up for an AGPTEK / MP3 player
-  MusicDriveSync --path <drive> --sync-all --eject   sync, then eject safely
-  MusicDriveSync --path <drive> --sync-all --full    check every song, even unchanged playlists
-  MusicDriveSync --list-drives | --check | --version | --cli
+  SpotiBuild --path <drive> --sync-all              sync, using the drive's settings
+  SpotiBuild --path <drive> --sync-all --prune --yes       also delete removed songs
+  SpotiBuild --path <drive> --add <link> [--folder "Name"]
+  SpotiBuild --path <drive> --watch                  keep syncing on the drive's schedule
+  SpotiBuild --path <drive> --every 15               set the auto-sync interval (0 = off)
+  SpotiBuild --path <drive> --device mp3player       set up for an AGPTEK / MP3 player
+  SpotiBuild --path <drive> --sync-all --eject       sync, then eject safely
+  SpotiBuild --path <drive> --sync-all --full        check every song, even unchanged playlists
+  SpotiBuild --list-drives | --check | --version | --cli
 
 
 SPEED
@@ -134,4 +134,4 @@ compiled, the version history, who made the app and the credits
 The short startup animation can be switched off in Settings -> This computer.
 
 Please only download music you have the right to use.
-MusicDriveSync, made by TheFarawayDev
+SpotiBuild, made by TheFarawayDev
