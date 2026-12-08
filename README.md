@@ -2,7 +2,7 @@
 
 Keep Spotify playlists in sync on USB drives, SD cards and MP3 players, on Windows, macOS, Linux and Chromebooks.
 A desktop app (plus an optional command line) that wraps [spotDL](https://github.com/spotDL/spotify-downloader).
-By **TheFarawayDev**. Made with [Claude](https://claude.ai).
+By **TheFarawayDev**.
 
 - **Drive detection**: removable drives (`D:`–`Z:`, `/media`, `/run/media`, `/mnt`) show up automatically, or pick any folder.
 - **One folder per playlist**, named after the playlist, with the drive's setup saved in `.music_drive_sync.json`.
