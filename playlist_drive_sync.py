@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-MusicDriveSync - keep Spotify playlists in sync on removable drives.
+SpotiBuild - keep Spotify playlists in sync on removable drives.
 by TheFarawayDev
 
 Organizes personal music collections on portable MP3 players, USB drives and
@@ -23,13 +23,13 @@ How syncing works
 
 Usage
 -----
-  MusicDriveSync                                opens the window
-  MusicDriveSync --cli                          terminal menu instead
-  MusicDriveSync --path E:\\ --sync-all [--prune] [--yes]
-  MusicDriveSync --path /media/me/MP3 --add <playlist-url> [--folder "Road Trip"]
-  MusicDriveSync --path E:\\ --watch             keep syncing on the drive's schedule
-  MusicDriveSync --path E:\\ --every 15          change the drive's auto-sync interval
-  MusicDriveSync --list-drives | --check | --version
+  SpotiBuild                                    opens the window
+  SpotiBuild --cli                              terminal menu instead
+  SpotiBuild --path E:\\ --sync-all [--prune] [--yes]
+  SpotiBuild --path /media/me/MP3 --add <playlist-url> [--folder "Road Trip"]
+  SpotiBuild --path E:\\ --watch                 keep syncing on the drive's schedule
+  SpotiBuild --path E:\\ --every 15              change the drive's auto-sync interval
+  SpotiBuild --list-drives | --check | --version
 
 Requires spotDL (https://github.com/spotDL/spotify-downloader) and FFmpeg.
 Only download music you have the right to use.
@@ -59,7 +59,7 @@ from typing import Callable, Iterable, Optional
 # Constants
 # --------------------------------------------------------------------------
 
-APP_NAME = "MusicDriveSync"
+APP_NAME = "SpotiBuild"
 APP_AUTHOR = "TheFarawayDev"
 AUTHOR_URL = "https://github.com/TheFarawayDev"
 AVATAR_URL = "https://github.com/TheFarawayDev.png?size=160"
@@ -67,6 +67,7 @@ RELEASES_URL = "https://github.com/TheFarawayDev/spotibuild/releases"
 
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.6.1", "Seaglass", "MusicDriveSync is now called SpotiBuild"),
     ("1.6.0", "Breakwater", "Playlists that work on MP3 players, a new Activity panel, a better progress bar"),
     ("1.5.0", "Tidal", "New logo, blue and grey look, About page, startup animation"),
     ("1.4.0", "Riptide", "Much faster syncing: unchanged playlists are skipped"),
@@ -91,9 +92,9 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.6.0"  # the release workflow stamps this from the git tag
+VERSION = "1.6.1"  # the release workflow stamps this from the git tag
 
-CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root)
+CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
 QUICK_NAME = ".mds_state.json"            # per-playlist: track list of the last complete sync
 PENDING_NAME = ".removed_tracks.json"    # per-playlist removed-but-kept list
@@ -409,7 +410,14 @@ def app_settings_path() -> Path:
         base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
     else:
         base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return base / APP_NAME / "settings.json"
+    folder = base / APP_NAME
+    old = base / "MusicDriveSync"  # the app's name before 1.6.1: bring its settings along once
+    if not folder.exists() and old.is_dir():
+        try:
+            shutil.copytree(old, folder)
+        except OSError:
+            pass
+    return folder / "settings.json"
 
 
 @dataclass
@@ -424,6 +432,7 @@ class AppSettings:
     threads: int = 8          # songs looked up / downloaded at the same time
     speed_version: int = 0    # settings migrations (1: threads default raised from 4 to 8)
     splash: bool = True       # play the short startup animation
+    slow_until: str = ""      # after Spotify rate-limits us: look up fewer songs at once until then
     system_title_bar: bool = False  # Windows: use the standard title bar instead of the app's own
 
     @classmethod
@@ -457,11 +466,19 @@ class AppSettings:
         except OSError:
             pass
 
+    @property
+    def has_keys(self) -> bool:
+        return bool(self.client_id.strip() and self.client_secret.strip())
+
     def spotdl_args(self) -> list[str]:
         # --use-cache-file: song details already looked up on Spotify are reused instead of
         #   asked for again on every sync (spotDL re-checks every song in the playlist).
         # --preload: find each song's download link while the others are still being looked up.
-        args: list[str] = ["--threads", str(self.threads), "--use-cache-file", "--preload"]
+        threads = self.threads
+        until = parse_time(self.slow_until)
+        if until and datetime.now() < until:
+            threads = min(threads, 2)  # Spotify limited us recently: ease off for a while
+        args: list[str] = ["--threads", str(threads), "--use-cache-file", "--preload"]
         if self.client_id.strip() and self.client_secret.strip():
             args += ["--client-id", self.client_id.strip(), "--client-secret", self.client_secret.strip()]
         if self.cookie_file.strip() and Path(self.cookie_file.strip()).is_file():
@@ -711,7 +728,7 @@ def spotdl_install_hint(ui: ConsoleUI = _console) -> None:
     else:
         print("      pipx install spotdl        (recommended)")
         print("      pip install --user spotdl")
-    print("    Then open a NEW terminal and run MusicDriveSync again.")
+    print("    Then open a NEW terminal and run SpotiBuild again.")
 
 
 def ffmpeg_install_hint() -> None:
@@ -973,7 +990,7 @@ def auto_root() -> Optional[Path]:
     if len(configured) == 1:
         return configured[0].path
     if not configured:
-        err("No drive with a MusicDriveSync config was found. Use --path.")
+        err("No drive with a SpotiBuild config was found. Use --path.")
     else:
         err("More than one set-up drive is connected. Use --path to pick one.")
     return None
@@ -1173,7 +1190,7 @@ def first_time_setup(cfg: DriveConfig, interactive: bool) -> None:
     if not cfg.is_new:
         return
     header("New drive setup")
-    info(f"No MusicDriveSync config on {cfg.root} yet; creating one.")
+    info(f"No SpotiBuild config on {cfg.root} yet; creating one.")
     music_dir, fmt = "Music", "mp3"
     if interactive:
         music_dir = ask("Folder on the drive for your playlists (blank = drive root)", "Music")
@@ -1233,7 +1250,7 @@ def parse_playlist_page(page: str) -> dict:
 
 
 def _http_get(url: str, limit: int = 2_000_000, timeout: int = 15) -> Optional[bytes]:
-    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (MusicDriveSync)",
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (SpotiBuild)",
                                                    "Accept-Language": "en"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -1386,6 +1403,28 @@ def song_label(song: dict) -> str:
 
 
 _PROGRESS_RE = re.compile(r"\b(\d+)/(\d+) complete\b")
+_RETRY_RE = re.compile(r"retry will occur after:?\s*(\d+)", re.I)
+RATE_LIMIT_GIVE_UP = 15 * 60   # Spotify asks us to wait longer than this: stop instead of hanging
+EXIT_RATE_LIMITED = 75
+
+
+def rate_limit_message(settings: Optional["AppSettings"], wait: Optional[int]) -> str:
+    """What to tell the user when Spotify rate-limits look-ups."""
+    own = bool(settings and settings.has_keys)
+    if wait and wait > RATE_LIMIT_GIVE_UP:
+        hours = wait / 3600
+        span = f"about {round(hours)} hour{'s' if round(hours) != 1 else ''}" if hours >= 1 else \
+            f"about {round(wait / 60)} minutes"
+        who = "your Spotify keys" if own else "the shared spotDL key"
+        tip = ("Spotify counts look-ups per developer account, so this usually comes from "
+               "syncing big playlists many times in a row." if own else
+               "Add your own free Spotify keys in Settings to avoid the shared limit.")
+        return f"Spotify has paused song look-ups on {who} for {span}. Stopping this sync; try again later. {tip}"
+    if own:
+        return ("Spotify is slowing down look-ups on your keys (too many in a short time). spotDL waits and "
+                "carries on; SpotiBuild will look up fewer songs at once for the next hour.")
+    return ("Spotify is rate-limiting the shared spotDL key. Adding your own free Spotify API keys in "
+            "Settings avoids this.")
 _FOUND_RE = re.compile(r"\bFound (\d+) songs in\b")
 _SONG_STATUS_RE = re.compile(r": (Downloading|Converting|Embedding metadata|Processing|Done)$")
 
@@ -1511,10 +1550,24 @@ def run_spotdl(tools: Tools, cfg: DriveConfig, playlist: Playlist, folder: Path,
                 ui.progress(int(match.group(1)), int(match.group(2)))
             elif kind == "found":
                 ui.progress(0, int(_FOUND_RE.search(line).group(1)))
-            elif kind == "ratelimit" and not warned_rate_limit:
-                warned_rate_limit = True
-                ui.warn("Spotify is rate-limiting the shared spotDL key. Adding your own free "
-                        "Spotify API keys in Settings avoids this.")
+            elif kind == "ratelimit":
+                m = _RETRY_RE.search(line)
+                wait = int(m.group(1)) if m else None
+                if settings is not None and not warned_rate_limit:  # ease off for the next hour
+                    settings.slow_until = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
+                    try:
+                        settings.save()
+                    except OSError:
+                        pass
+                if wait and wait > RATE_LIMIT_GIVE_UP:
+                    ui.output(line, kind)
+                    ui.err(rate_limit_message(settings, wait))
+                    kill_tree(proc)
+                    proc.wait()
+                    return EXIT_RATE_LIMITED
+                if not warned_rate_limit:
+                    warned_rate_limit = True
+                    ui.warn(rate_limit_message(settings, wait))
             ui.output(line, kind)
         code = proc.wait()
     finally:
@@ -2423,7 +2476,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.check:
         return 0 if tools else 1
     if not tools:
-        err("Install the missing tools above, then run MusicDriveSync again.")
+        err("Install the missing tools above, then run SpotiBuild again.")
         return 1
 
     settings = AppSettings.load()

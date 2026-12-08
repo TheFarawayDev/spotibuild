@@ -1,4 +1,4 @@
-# MusicDriveSync
+# SpotiBuild
 
 Keep Spotify playlists in sync on USB drives, SD cards and MP3 players, on Windows and Linux.
 A desktop app (plus an optional command line) that wraps [spotDL](https://github.com/spotDL/spotify-downloader).
@@ -29,10 +29,21 @@ Grab the zip for your computer from the [Releases](../../releases) page. Each ha
 
 | Computer | Download |
 |---|---|
-| Windows 10/11 | `MusicDriveSync-Windows-x64.zip` |
-| Mac (M1–M4) / Mac (Intel) | `MusicDriveSync-macOS-AppleSilicon.zip` / `MusicDriveSync-macOS-Intel.zip` |
-| Chromebook (Intel, AMD or ARM) | `MusicDriveSync-Chromebook.zip` |
-| Linux PC / Linux ARM64 | `MusicDriveSync-Linux-x64.zip` / `MusicDriveSync-Linux-arm64.zip` |
+| Windows 10/11 | `SpotiBuild-Windows-x64.zip` |
+| Mac (M1–M4) / Mac (Intel) | `SpotiBuild-macOS-AppleSilicon.zip` / `SpotiBuild-macOS-Intel.zip` |
+| Chromebook (Intel, AMD or ARM) | `SpotiBuild-Chromebook.zip` |
+| Linux PC / Linux ARM64 | `SpotiBuild-Linux-x64.zip` / `SpotiBuild-Linux-arm64.zip` |
+
+Each zip has an installer and an uninstaller:
+
+| | Install | Uninstall |
+|---|---|---|
+| Windows | `Install SpotiBuild.cmd` (per user, Start menu, Settings > Apps entry) | Settings > Apps, or `Uninstall SpotiBuild.cmd` |
+| macOS | `Install SpotiBuild.command` (copies to Applications, clears quarantine) | `Uninstall SpotiBuild.command` |
+| Linux / Chromebook | `bash install.sh` (~/.local, app menu) | `bash uninstall.sh` or `~/.local/share/SpotiBuild/uninstall.sh` |
+
+Settings from MusicDriveSync (the app's earlier name) are carried over automatically, and drives
+set up with it keep working: the per-drive file is still `.music_drive_sync.json`.
 
 **Chromebooks** run it in the Linux development environment: copy the folder into "Linux files",
 run `bash install.sh` in Terminal (it installs spotDL, FFmpeg and Deno too), and share USB drives
@@ -43,7 +54,7 @@ with Linux from the Files app.
 Bump `VERSION` in `playlist_drive_sync.py` (e.g. `"1.3.0"`) and push to `main`. The workflow builds
 Windows, macOS (Apple Silicon + Intel), Linux (x64 + arm64) and the Chromebook package, tests the built
 apps (including clean Debian/Ubuntu/Fedora installs and a simulated Chromebook), and publishes all
-six zips as **MusicDriveSync v1.3.0**. Other pushes only run the tests, to save Actions minutes;
+six zips as **SpotiBuild v1.3.0**. Other pushes only run the tests, to save Actions minutes;
 use **Run workflow** to build everything without releasing.
 
 ## Run from source
@@ -73,7 +84,7 @@ Python 3.10+ with Tk (`sudo apt install python3-tk` on Debian/Ubuntu).
 
 ```bash
 python tests/test_engine.py
-python tests/integration_test.py            # or: python tests/integration_test.py dist/MusicDriveSync
+python tests/integration_test.py            # or: python tests/integration_test.py dist/SpotiBuild
 xvfb-run -a python tests/gui_test.py        # needs a display
 ```
 

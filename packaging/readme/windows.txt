@@ -1,14 +1,26 @@
-MusicDriveSync for Windows 10/11
-================================
+SpotiBuild for Windows 10/11
+============================
 Keeps your Spotify playlists synced onto USB drives, SD cards and MP3
 players. Each playlist gets its own folder; later syncs only download
 what's new.
 
-START
------
-Double-click MusicDriveSync.exe (keep it anywhere, e.g. your Desktop).
+INSTALL (recommended)
+---------------------
+Unzip this folder, then double-click "Install SpotiBuild.cmd".
+It installs SpotiBuild for your user (no admin rights needed) into
+%LOCALAPPDATA%\Programs\SpotiBuild, adds it to the Start menu (and, if you
+like, the desktop) and to Settings > Apps.
 If SmartScreen says "Windows protected your PC", click "More info" ->
 "Run anyway". The app isn't code-signed.
+
+Or just run it without installing: double-click SpotiBuild.exe.
+
+UNINSTALL
+---------
+Settings > Apps > Installed apps > SpotiBuild > Uninstall, or double-click
+"Uninstall SpotiBuild.cmd" (in this folder or the install folder).
+It asks whether to delete your settings too. Your drives and their music
+are never touched.
 
 FIRST TIME: HELPER TOOLS
 ------------------------

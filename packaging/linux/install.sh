@@ -1,9 +1,9 @@
 #!/bin/sh
-# MusicDriveSync installer for Linux and Chromebooks (Linux development environment).
+# SpotiBuild installer for Linux and Chromebooks (Linux development environment).
 #
 #   bash install.sh              install the app (and offer to install spotDL, FFmpeg, Deno)
 #   bash install.sh --no-tools   install the app only
-#   bash install.sh --uninstall  remove the app (your drives and music are untouched)
+#   bash install.sh --uninstall  remove the app (same as: bash uninstall.sh)
 #
 # Works without root: the app goes to ~/.local/bin and the app menu.
 set -e
@@ -18,9 +18,12 @@ CHROMEBOOK=0
 say() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!\033[0m %s\n' "$*"; }
 
-if [ "$1" = "--uninstall" ]; then
+if [ "${1:-}" = "--uninstall" ]; then
+  shift
+  if [ -f "$DIR/uninstall.sh" ]; then exec sh "$DIR/uninstall.sh" "$@"; fi
+  rm -f "$BIN/SpotiBuild" "$APPS/spotibuild.desktop" "$ICONS/spotibuild.png"
   rm -f "$BIN/MusicDriveSync" "$APPS/musicdrivesync.desktop" "$ICONS/musicdrivesync.png"
-  say "MusicDriveSync removed. Your drives and their music are untouched."
+  say "SpotiBuild removed. Your drives and their music are untouched."
   exit 0
 fi
 
@@ -29,12 +32,12 @@ ARCH="$(uname -m)"
 case "$ARCH" in
   x86_64|amd64) ARCH=x86_64 ;;
   aarch64|arm64) ARCH=aarch64 ;;
-  *) warn "This computer is $ARCH; MusicDriveSync is built for x86_64 and aarch64 (ARM64) only."; exit 1 ;;
+  *) warn "This computer is $ARCH; SpotiBuild is built for x86_64 and aarch64 (ARM64) only."; exit 1 ;;
 esac
-SRC="$DIR/MusicDriveSync"
-[ -f "$DIR/bin/$ARCH/MusicDriveSync" ] && SRC="$DIR/bin/$ARCH/MusicDriveSync"
+SRC="$DIR/SpotiBuild"
+[ -f "$DIR/bin/$ARCH/SpotiBuild" ] && SRC="$DIR/bin/$ARCH/SpotiBuild"
 if [ ! -f "$SRC" ]; then
-  warn "Couldn't find the MusicDriveSync program for $ARCH next to this script."; exit 1
+  warn "Couldn't find the SpotiBuild program for $ARCH next to this script."; exit 1
 fi
 if command -v file >/dev/null 2>&1; then
   case "$ARCH:$(file -b "$SRC")" in
@@ -43,30 +46,35 @@ if command -v file >/dev/null 2>&1; then
   esac
 fi
 
-say "Installing MusicDriveSync ($ARCH)…"
+say "Installing SpotiBuild ($ARCH)…"
 mkdir -p "$BIN" "$APPS" "$ICONS"
-cp "$SRC" "$BIN/MusicDriveSync" && chmod 755 "$BIN/MusicDriveSync"
-cp "$DIR/musicdrivesync.png" "$ICONS/musicdrivesync.png" 2>/dev/null || true
-cat > "$APPS/musicdrivesync.desktop" <<EOF
+cp "$SRC" "$BIN/SpotiBuild" && chmod 755 "$BIN/SpotiBuild"
+# replace the app's old name (MusicDriveSync, before 1.6.1)
+rm -f "$BIN/MusicDriveSync" "$APPS/musicdrivesync.desktop" "$ICONS/musicdrivesync.png"
+cp "$DIR/spotibuild.png" "$ICONS/spotibuild.png" 2>/dev/null || true
+cat > "$APPS/spotibuild.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=MusicDriveSync
+Name=SpotiBuild
 Comment=Keep Spotify playlists in sync on USB drives, SD cards and MP3 players
-Exec=$BIN/MusicDriveSync
-Icon=musicdrivesync
+Exec=$BIN/SpotiBuild
+Icon=spotibuild
 Terminal=false
 Categories=AudioVideo;Audio;Utility;
-StartupWMClass=MusicDriveSync
+StartupWMClass=SpotiBuild
 EOF
+# keep an uninstaller with the app:  ~/.local/share/SpotiBuild/uninstall.sh
+mkdir -p "$DATA/SpotiBuild"
+cp "$DIR/uninstall.sh" "$DATA/SpotiBuild/uninstall.sh" 2>/dev/null && chmod 755 "$DATA/SpotiBuild/uninstall.sh" || true
 update-desktop-database "$APPS" >/dev/null 2>&1 || true
 gtk-update-icon-cache -q "$DATA/icons/hicolor" >/dev/null 2>&1 || true
 
-if ! "$BIN/MusicDriveSync" --version >/dev/null 2>&1; then
+if ! "$BIN/SpotiBuild" --version >/dev/null 2>&1; then
   warn "The app couldn't start here. It needs Debian 11 / Ubuntu 20.04 or newer (glibc 2.31+)."
 fi
 
 # Optional: install the helper tools the app uses.
-if [ "$1" != "--no-tools" ]; then
+if [ "${1:-}" != "--no-tools" ]; then
   printf 'Install the helper tools now (spotDL, FFmpeg, Deno)? [Y/n] '
   read -r answer || answer=n
   case "$answer" in
@@ -88,14 +96,15 @@ if [ "$1" != "--no-tools" ]; then
         pipx install --force spotdl
         "$HOME/.local/bin/spotdl" --download-deno </dev/null || echo n | "$HOME/.local/bin/spotdl" --download-deno || true
       fi
-      "$BIN/MusicDriveSync" --check --no-color || true
+      "$BIN/SpotiBuild" --check --no-color || true
       ;;
   esac
 fi
 
-say "Done! Open MusicDriveSync from your app menu, or run: $BIN/MusicDriveSync"
+say "Done! Open SpotiBuild from your app menu, or run: $BIN/SpotiBuild"
+echo "    To remove it later:  bash ~/.local/share/SpotiBuild/uninstall.sh"
 if [ "$CHROMEBOOK" = 1 ]; then
   echo
   say "Chromebook tip: to sync a USB drive, open the Files app, right-click the drive"
-  echo "    and choose \"Share with Linux\". It then shows up in MusicDriveSync."
+  echo "    and choose \"Share with Linux\". It then shows up in SpotiBuild."
 fi

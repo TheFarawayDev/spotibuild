@@ -1,5 +1,5 @@
 """
-MusicDriveSync desktop window (Windows, macOS, Linux, Chromebook), by TheFarawayDev.
+SpotiBuild desktop window (Windows, macOS, Linux, Chromebook), by TheFarawayDev.
 
 A Spotify-style interface on top of the sync engine in playlist_drive_sync.py.
 Everything slow (tool checks, drive scans, spotDL, installers, cover art) runs on a
@@ -68,7 +68,7 @@ def enable_dpi_awareness() -> None:
     try:
         import ctypes
 
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("TheFarawayDev.MusicDriveSync")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("TheFarawayDev.SpotiBuild")
     except Exception:
         pass
 
@@ -889,7 +889,7 @@ class DriveItem(Rounded):
         if set_up:
             self.light = StatusLight(line, T.bg, size=6, color=T.ok)
             self.light.pack(side="left", padx=(0, px(3)))
-            Tooltip(self.light, "Set up for MusicDriveSync")
+            Tooltip(self.light, "Set up for SpotiBuild")
         label(line, App.fit(sub, F["small"], px(160)), fg=T.muted, font=F["small"]).pack(side="left")
         self.columnconfigure(1, weight=1)
         self.paint_art()
@@ -1072,7 +1072,7 @@ class TextPromptDialog(Dialog):
 class DriveSetupDialog(Dialog):
     def __init__(self, app, root: Path):
         super().__init__(app, "Set up drive", heading="Set up this drive",
-                         subtitle=f"MusicDriveSync keeps a small settings file on {root}, so the drive "
+                         subtitle=f"SpotiBuild keeps a small settings file on {root}, so the drive "
                                   "remembers its playlists on any computer.")
         self.field_label(self.body, "Folder for your music", first=True)
         self.folder = tk.StringVar(value="Music")
@@ -1551,7 +1551,7 @@ class ToolsDialog(Dialog):
 
     def __init__(self, app):
         super().__init__(app, "Setup & tools", heading="Setup & tools",
-                         subtitle="MusicDriveSync uses these free tools to find songs and save them "
+                         subtitle="SpotiBuild uses these free tools to find songs and save them "
                                   "as audio files.", width=520)
         self.widgets = {}
         for key, name, desc in (("spotdl", "spotDL", "Finds each song and downloads it. Required."),
@@ -1852,7 +1852,7 @@ class ActivityPanel(Rounded):
     def save(self) -> None:
         path = filedialog.asksaveasfilename(parent=self.app.root, title="Save activity",
                                             defaultextension=".txt",
-                                            initialfile=f"MusicDriveSync activity {datetime.now():%Y-%m-%d %H%M}.txt",
+                                            initialfile=f"SpotiBuild activity {datetime.now():%Y-%m-%d %H%M}.txt",
                                             filetypes=[("Text files", "*.txt")])
         if path:
             try:
@@ -1923,12 +1923,12 @@ class GuiUI:
             self.skipped += 1
         elif kind == "ratelimit":
             if not getattr(self, "rate_hinted", False):
-                self.rate_hinted = True
-                self._log("! Spotify is limiting requests, so looking up songs is slow. Your own free "
-                          "Spotify keys (Settings → This computer) fix this.", "warn")
-                self.app.post(lambda: Toast(self.app, "Spotify is slowing lookups down",
-                                            "Add your own free Spotify keys in Settings to speed it up.",
-                                            TOAST_WARN, seconds=10))
+                self.rate_hinted = True  # the engine already logged the details
+                own = self.app.settings.has_keys
+                self.app.post(lambda: Toast(
+                    self.app, "Spotify is slowing look-ups down",
+                    "This is Spotify's limit on your keys; syncing carries on more slowly." if own else
+                    "Add your own free Spotify keys in Settings to speed it up.", TOAST_WARN, seconds=10))
         elif kind in ("progress", "found"):
             pass
         elif kind == "deleted":
@@ -3403,7 +3403,7 @@ def _chevron_right(c, cx, cy, s, color):
 
 def run_gui(path: Optional[str] = None, smoke_test: Optional[float] = None) -> int:
     enable_dpi_awareness()
-    root = tk.Tk(className="MusicDriveSync")
+    root = tk.Tk(className="SpotiBuild")
     app = App(root, path=path, smoke_test=smoke_test)
     root.mainloop()
     if app.sync_ui:

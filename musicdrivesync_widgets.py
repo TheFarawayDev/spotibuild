@@ -1,5 +1,5 @@
 """
-Spotify-style widgets for MusicDriveSync, drawn on Tk canvases.
+Spotify-style widgets for SpotiBuild, drawn on Tk canvases.
 
 Rounded shapes are rendered with Pillow (anti-aliased) when it's available,
 and fall back to plain canvas shapes when it isn't, so the app always works.

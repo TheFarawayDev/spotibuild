@@ -2,7 +2,7 @@
 
 Usage:
   python tests/integration_test.py                       # tests playlist_drive_sync.py
-  python tests/integration_test.py dist/MusicDriveSync   # tests a built binary
+  python tests/integration_test.py dist/SpotiBuild   # tests a built binary
 
 Exits non-zero on the first failure. Only uses the standard library.
 """
@@ -55,7 +55,7 @@ def main() -> int:
 
     try:
         out = run("--version")
-        assert "MusicDriveSync" in out or target, out  # windowed exe may print nowhere
+        assert "SpotiBuild" in out or target, out  # windowed exe may print nowhere
         step("version")
 
         run("--check")
