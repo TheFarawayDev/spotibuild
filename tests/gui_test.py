@@ -77,6 +77,16 @@ def main() -> int:
         elif s == 3:
             check([p.name for p in folder.glob("*.mp3")] == ["Artist - Song 3.mp3"], "clean-up should delete 2")
             check(answers == ["Clean up removed songs"], f"should ask once before deleting, got {answers}")
+            # Settings → "Delete them automatically": no question asked
+            app.cfg.removed_songs = "delete"
+            app.cfg.save()
+            app.update_prune_option()
+            check(app.prune_var.get(), "auto-delete should tick the clean-up box")
+            plist.write_text(json.dumps([song(4)]))
+            app.start_sync(None)
+        elif s == 4:
+            check([p.name for p in folder.glob("*.mp3")] == ["Artist - Song 4.mp3"], "auto-delete should remove song 3")
+            check(answers == ["Clean up removed songs"], f"auto-delete must not ask, got {answers}")
             check(not app.errors, f"window errors: {app.errors}")
             root.destroy()
             return
@@ -89,7 +99,7 @@ def main() -> int:
     if state["failed"]:
         print("FAIL:", state["failed"])
         return 1
-    print("[ok] window: sync, keep removed, clean up after confirmation")
+    print("[ok] window: sync, keep removed, clean up after confirmation, auto-delete setting")
     print("GUI test passed.")
     return 0
 

@@ -1,0 +1,61 @@
+
+SYNC A DRIVE
+------------
+  1. Plug in the drive. It appears under DRIVE within a few seconds
+     (or use "Choose folder..." for any folder).
+  2. The first time, pick a music folder and format (MP3 works everywhere).
+  3. Click "+ Add playlist" and paste a Spotify playlist link
+     (in Spotify: ... -> Share -> Copy link to playlist).
+     The playlist's name and cover are filled in for you.
+  4. Click "Sync all". Progress shows at the bottom; "Stop" is safe and
+     the next sync picks up where it left off.
+  5. When it says "All done", eject the drive safely.
+
+Right-click a playlist for more: sync just that one, open its folder,
+open it in Spotify, rename or remove it.
+
+
+SETTINGS
+--------
+This drive (saved on the drive, so it travels with it):
+  * Format, quality (bitrate) and how files are named
+  * Simple file names for older MP3 players
+  * Songs removed from a playlist on Spotify: keep them, ask first,
+    or delete them automatically
+  * Cover art: save each playlist's cover as folder.jpg, and/or show each
+    playlist as one album with the playlist cover as its art
+    (album art is always built into every song)
+  * A playlist file (.m3u8) per folder, synced lyrics (.lrc),
+    skip explicit songs
+
+This computer:
+  * Sync automatically when a set-up drive is plugged in
+  * How many songs download at once
+  * Your own Spotify API keys (fixes "rate/request limit" stalls; create
+    them free at developer.spotify.com/dashboard)
+  * A YouTube Music cookies file (only if songs fail with "sign in to
+    confirm you're not a bot")
+
+
+COMMAND LINE (optional, for scripts and scheduled tasks)
+--------------------------------------------------------
+  MusicDriveSync --path <drive> --sync-all          sync, using the drive's settings
+  MusicDriveSync --path <drive> --sync-all --prune --yes   also delete removed songs
+  MusicDriveSync --path <drive> --add <link> [--folder "Name"]
+  MusicDriveSync --list-drives | --check | --version | --cli
+
+
+TROUBLESHOOTING
+---------------
+* "YT-DLP download error": install Deno and update spotDL in Setup & tools.
+  If it continues, lower "songs at a time" or add a cookies file in Settings.
+* Syncs stall on "rate/request limit": add your own Spotify keys in Settings.
+* Drive not listed: click Rescan, or use "Choose folder..." and pick it.
+  Some MP3 players only connect as a "device" (MTP). Set the player to
+  "USB storage"/"MSC" mode if it has one.
+* Each playlist folder holds .sync.spotdl (sync state) and maybe
+  .removed_tracks.json. Leave them there; deleting them makes that
+  playlist start over.
+
+Please only download music you have the right to use.
+MusicDriveSync by TheFarawayDev

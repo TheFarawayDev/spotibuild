@@ -95,6 +95,61 @@ def main() -> int:
     assert new == "Chill _Mix_" and (work / "Music" / "Chill _Mix_" / core.STATE_NAME).exists()
     print("[ok] config reload and folder rename")
 
+    # Drive settings round-trip and map to spotDL options
+    reloaded.bitrate, reloaded.naming, reloaded.simple_names = "320k", "title-artist", True
+    reloaded.m3u, reloaded.playlist_album, reloaded.lyrics, reloaded.skip_explicit = True, True, True, True
+    reloaded.removed_songs = "delete"
+    reloaded.save()
+    again = core.DriveConfig.load(work)
+    assert (again.bitrate, again.naming, again.simple_names, again.removed_songs) == ("320k", "title-artist", True, "delete")
+    cmd = core.build_spotdl_command(tools, again, again.playlists[0], work, False,
+                                    core.AppSettings(threads=2, client_id="a", client_secret="b"))
+    joined = " ".join(cmd)
+    for flag in ("--bitrate 320k", "--restrict ascii", "--m3u Chill _Mix_.m3u8", "--playlist-numbering",
+                 "--generate-lrc", "--skip-explicit", "--threads 2", "--client-id a",
+                 "--output {title} - {artists}.{output-ext}", "--sync-without-deleting"):
+        assert flag in joined, (flag, joined)
+    print("[ok] drive settings saved on the drive and passed to spotDL")
+
+    # "Delete automatically" cleans up without asking
+    plist.write_text(json.dumps([song(2), song(3)]))
+    again.naming, again.simple_names = "artist-title", False
+    again.save()
+    ui = RecordingUI(answer=True)
+    assert core.sync_many(tools, again, again.playlists, None, False, ui)
+    plist.write_text(json.dumps([song(3)]))
+    ui = RecordingUI(answer=False)  # would refuse if asked
+    assert core.sync_many(tools, again, again.playlists, None, False, ui)
+    folder2 = again.playlist_dir(again.playlists[0])
+    assert not ui.questions and not (folder2 / "Artist - Song 2.m4a").exists(), (ui.questions, list(folder2.iterdir()))
+    print("[ok] auto-delete setting removes songs without asking")
+
+    # Cover art helpers
+    page = ('<meta property="og:title" content="Road &amp; Trip"/>'
+            '<meta property="og:image" content="https://i.scdn.co/image/abc"/>')
+    assert core.parse_playlist_page(page) == {"title": "Road & Trip", "image": "https://i.scdn.co/image/abc"}
+    try:
+        import io
+
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (1200, 1200), "red").save(buf, format="JPEG", progressive=True)
+        small = Image.open(io.BytesIO(core.prepare_cover(buf.getvalue())))
+        assert small.size == (500, 500) and not small.info.get("progressive"), (small.size, small.info)
+        print("[ok] cover art resized to a player-friendly 500px baseline JPEG")
+    except ImportError:
+        print("[skip] Pillow not installed: cover resize test")
+
+    # Chromebook: USB drives shared with Linux are listed
+    fake = work / "cros"
+    (fake / "removable" / "MP3PLAYER").mkdir(parents=True)
+    (fake / "MyFiles" / "Downloads").mkdir(parents=True)
+    core.CHROMEOS_REMOVABLE, core.CHROMEOS_MYFILES = fake / "removable", fake / "MyFiles"
+    found = list(core._chromeos_shared())
+    assert found[0][1:] == ("MP3PLAYER", "USB drive") and found[1][2] == "shared folder", found
+    print("[ok] Chromebook shared USB drives are detected")
+
     print("All engine tests passed.")
     return 0
 

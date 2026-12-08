@@ -1,0 +1,26 @@
+MusicDriveSync for Linux
+========================
+Keeps your Spotify playlists synced onto USB drives, SD cards and MP3
+players. Each playlist gets its own folder; later syncs only download
+what's new.
+
+Pick the right download: "x64" for most PCs, "arm64" for ARM computers
+(Raspberry Pi 4/5 with a 64-bit OS, ARM laptops). Check with: uname -m
+Works on Debian 11+, Ubuntu 20.04+, Fedora, Arch, Mint and similar.
+
+INSTALL
+-------
+In a terminal, in the unzipped folder:
+    bash install.sh
+This adds MusicDriveSync to your app menu and offers to install the
+helper tools (spotDL, FFmpeg, Deno) for you. To run it without
+installing:  ./MusicDriveSync     Remove later with: bash install.sh --uninstall
+
+Drives mounted under /media, /run/media or /mnt show up automatically.
+
+HELPER TOOLS BY HAND
+--------------------
+    sudo apt install pipx ffmpeg      (Fedora: sudo dnf install pipx ffmpeg-free)
+    pipx install spotdl
+    spotdl --download-deno
+The app's "Setup & tools" screen can also install them.

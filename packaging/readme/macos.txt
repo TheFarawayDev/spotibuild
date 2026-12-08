@@ -1,0 +1,27 @@
+MusicDriveSync for macOS
+========================
+Keeps your Spotify playlists synced onto USB drives, SD cards and MP3
+players. Each playlist gets its own folder; later syncs only download
+what's new.
+
+Pick the right download: "AppleSilicon" for M1/M2/M3/M4 Macs,
+"Intel" for older Intel Macs (Apple menu -> About This Mac -> Chip).
+
+START
+-----
+1. Drag MusicDriveSync.app into your Applications folder.
+2. Open it. The app isn't notarized by Apple, so the first time macOS
+   blocks it: open System Settings -> Privacy & Security, scroll down
+   and click "Open Anyway" next to MusicDriveSync, then open it again.
+   (Or in Terminal:  xattr -dr com.apple.quarantine /Applications/MusicDriveSync.app)
+3. Your drives appear under DRIVE (anything in /Volumes).
+
+FIRST TIME: HELPER TOOLS
+------------------------
+The app uses spotDL (finds songs), FFmpeg (converts audio) and Deno
+(gets past YouTube's checks). If any are missing, "Setup & tools" opens.
+spotDL needs Python: the easiest route is Homebrew (brew.sh), then
+                  brew install pipx ffmpeg
+                  pipx install spotdl
+                  spotdl --download-deno
+or install Python from python.org, then click Install in Setup & tools.
