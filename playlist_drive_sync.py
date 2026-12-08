@@ -75,6 +75,7 @@ LOOKUP_MODES = {
 
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.7.1", "Lagoon", "A new startup animation with a loading bar that follows real progress"),
     ("1.7.0", "Current", "Finds songs without Spotify's API when it is rate-limited (no keys needed)"),
     ("1.6.1", "Seaglass", "MusicDriveSync is now called SpotiBuild"),
     ("1.6.0", "Breakwater", "Playlists that work on MP3 players, a new Activity panel, a better progress bar"),
@@ -101,7 +102,7 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.7.0"  # the release workflow stamps this from the git tag
+VERSION = "1.7.1"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state

@@ -766,12 +766,28 @@ def logo_image(size: int, fade: float = 1.0, bg: str = T.root):
     return ImageTk.PhotoImage(base)
 
 
-class Splash:
-    """A short startup animation: the logo grows in with an orbiting light, the name
-    and credit fade in, then the screen slides up to reveal the app."""
+def logo_rgba(size: int):
+    """The logo as a PIL RGBA image (None without Pillow)."""
+    if Image is None:
+        return None
+    import base64
+    import io
 
-    HOLD = 1.35       # seconds before the reveal
-    REVEAL = 0.32
+    return Image.open(io.BytesIO(base64.b64decode(ICON_160))).convert("RGBA").resize((size, size), Image.LANCZOS)
+
+
+class Splash:
+    """Startup animation, console-style: a blue glow rises behind the logo, the logo
+    springs in and a light sweeps across it while rings ripple outwards, the name
+    writes itself in letter by letter, then a slim loading bar follows what the app
+    is really doing (checking tools, finding drives) before everything fades away.
+    About 3.5 seconds; click or press a key to skip."""
+
+    INTRO = 0.7          # logo springs in
+    BAR_FROM = 1.85      # loading bar appears
+    MIN_READY = 3.0      # the bar takes at least this long to fill
+    MAX_WAIT = 5.5       # never hold the app back longer than this
+    OUTRO = 0.45
 
     def __init__(self, app: "App"):
         import math as _math
@@ -781,83 +797,225 @@ class Splash:
         self.c = tk.Canvas(app.root, bg=T.root, highlightthickness=0, bd=0, cursor="watch")
         self.c.place(x=0, y=0, relwidth=1, relheight=1)
         self.c.tk.call("raise", self.c._w)
-        self.c.bind("<Button-1>", lambda e: self.finish())  # click to skip
-        self.size = px(124)
-        steps = 16
-        self.frames = []
-        for i in range(steps):
-            t = i / (steps - 1)
-            ease = 1 - (1 - t) ** 3
-            frame = logo_image(int(self.size * (0.7 + 0.3 * ease)), fade=ease)
-            if frame is None:
-                break
-            self.frames.append(frame)
-        if not self.frames:
-            self.frames = [tk.PhotoImage(data=ICON_64)]
-        self.dots = [circle_dot(px(d), T.accent, T.root) for d in (9, 7, 5)]
-        self.avatar = app.avatar.photo(px(22))
-        self.start = _time.monotonic()
+        for seq in ("<Button-1>", "<Key>"):
+            self.c.bind(seq, lambda e: self.skip())
+        app.root.bind("<Escape>", lambda e: self.skip(), add="+")
+        self.c.focus_set()
+        self.size = px(132)
         self.done = False
+        self.outro_start: Optional[float] = None
+        self.ready_at: Optional[float] = None
+        self.on_done: list[Callable[[], None]] = []
+        self.glows: list = []
+        self.glow_size = 0
+        self.letters = core.APP_NAME
+        self.avatar = app.avatar.photo(px(22))
+        self._prepare_logo()
+        self.start = _time.monotonic()
         self.tick()
 
+    # -- artwork, made once --
+    def _prepare_logo(self) -> None:
+        self.springs, self.shines = [], []
+        logo = logo_rgba(self.size)
+        if logo is None:
+            self.springs = [tk.PhotoImage(data=ICON_64)]
+            return
+        from PIL import ImageChops
+
+        for i in range(18):  # spring in: grow with a little overshoot, fade in
+            t = i / 17
+            c1, c3 = 1.70158, 2.70158
+            ease = 1 + c3 * (t - 1) ** 3 + c1 * (t - 1) ** 2      # ease-out-back
+            size = max(4, int(self.size * (0.55 + 0.45 * ease)))
+            frame = logo.resize((size, size), Image.LANCZOS)
+            frame.putalpha(frame.getchannel("A").point(lambda v, k=min(1.0, t * 1.6): int(v * k)))
+            self.springs.append(ImageTk.PhotoImage(frame))
+        alpha = logo.getchannel("A")
+        for i in range(16):  # a diagonal band of light sweeping across the logo
+            pos = -0.4 + 1.8 * i / 15
+            band = Image.new("L", (self.size, self.size), 0)
+            d = ImageDraw.Draw(band)
+            x = pos * self.size
+            w = self.size * 0.22
+            d.polygon([(x, 0), (x + w, 0), (x + w - self.size * 0.5, self.size), (x - self.size * 0.5, self.size)],
+                      fill=150)
+            from PIL import ImageFilter
+
+            band = ImageChops.multiply(band.filter(ImageFilter.GaussianBlur(self.size * 0.05)), alpha)
+            frame = logo.copy()
+            frame.alpha_composite(Image.merge("RGBA", (Image.new("L", band.size, 255),) * 3 + (band,)))
+            self.shines.append(ImageTk.PhotoImage(frame))
+        self.logo_final = ImageTk.PhotoImage(logo)
+        self.outros = []
+        for i in range(12):  # on the way out: drift a little closer and fade
+            t = (i + 1) / 12
+            size = int(self.size * (1 + 0.14 * t))
+            frame = logo.resize((size, size), Image.LANCZOS)
+            frame.putalpha(frame.getchannel("A").point(lambda v, k=1 - t: int(v * k)))
+            self.outros.append(ImageTk.PhotoImage(frame))
+
+    def _prepare_glow(self, w: int, h: int) -> None:
+        """A soft blue glow behind the logo, at several strengths."""
+        if Image is None or min(w, h) < 50:  # window not laid out yet
+            return
+        size = int(min(max(w, h) * 0.95, px(1100)))
+        if abs(size - self.glow_size) < 40 and self.glows:
+            return
+        self.glow_size = size
+        small = Image.radial_gradient("L").resize((size // 2, size // 2), Image.BILINEAR)
+        mask = small.point(lambda v: max(0, 255 - int(v * 1.25))).resize((size, size), Image.BILINEAR)
+        base = Image.new("RGB", (size, size), T.root)
+        tint = Image.new("RGB", (size, size), "#1a4299")
+        full = Image.composite(tint, base, mask)
+        self.glows = [ImageTk.PhotoImage(Image.blend(base, full, k / 9)) for k in range(10)]
+
+    # -- helpers --
+    @staticmethod
+    def _span(t: float, a: float, b: float) -> float:
+        return 0.0 if t <= a else 1.0 if t >= b else (t - a) / (b - a)
+
+    @staticmethod
+    def _ease(k: float) -> float:
+        return 1 - (1 - k) ** 3
+
+    def app_status(self) -> tuple[str, bool]:
+        app = self.app
+        if not app.tool_status:
+            return "Checking spotDL and FFmpeg…", False
+        if not hasattr(app, "_drive_sig"):
+            return "Looking for your drives…", False
+        n = len(app.drives)
+        return (f"Found {n} drive{'s' if n != 1 else ''}" if n else "Ready"), True
+
+    # -- frames --
     def tick(self) -> None:
         if self.done:
             return
         try:
-            t = self.time.monotonic() - self.start
-            c = self.c
-            w, h = max(2, c.winfo_width()), max(2, c.winfo_height())
-            cx, cy = w / 2, h / 2 - px(40)
-            c.delete("all")
-            idx = min(len(self.frames) - 1, int(t / 0.55 * (len(self.frames) - 1)))
-            c.create_image(cx, cy, image=self.frames[idx])
-            if t > 0.25:  # three lights orbiting the logo
-                spin = (t - 0.25) * 300
-                r = self.size * 0.66
-                for i, dot in enumerate(self.dots):
-                    a = self.math.radians(spin - i * 24 - 90)
-                    if dot is not None:
-                        c.create_image(cx + r * self.math.cos(a), cy + r * self.math.sin(a), image=dot)
-            k1 = max(0.0, min(1.0, (t - 0.35) / 0.35))
-            if k1:
-                c.create_text(cx, cy + self.size * 0.5 + px(44), text=core.APP_NAME, font=F["h1"],
-                              fill=blend(T.root, T.text, k1))
-            k2 = max(0.0, min(1.0, (t - 0.6) / 0.35))
-            if k2:
-                credit = "Made by " + core.APP_AUTHOR
-                tw = F["small_bold"].measure(credit)
-                y = cy + self.size * 0.5 + px(86)
-                x = cx - (tw + (px(28) if self.avatar else 0)) / 2
-                if self.avatar and k2 > 0.5:
-                    c.create_image(x + px(11), y, image=self.avatar)
-                    x += px(28)
-                c.create_text(x, y, text=credit, font=F["small_bold"], anchor="w", fill=blend(T.root, T.muted, k2))
-                c.create_text(w / 2, h - px(28), text=f"Version {core.VERSION}", font=F["small"],
-                              fill=blend(T.root, T.faint, k2))
-            if t < self.HOLD:
-                c.after(16, self.tick)
-            else:
-                self.reveal_start = self.time.monotonic()
-                self.reveal()
+            self.draw()
+            self.c.after(16, self.tick)
         except tk.TclError:
             self.done = True
 
-    def reveal(self) -> None:
-        try:
-            t = (self.time.monotonic() - self.reveal_start) / self.REVEAL
-            if t >= 1:
-                self.finish()
-                return
-            ease = t * t * (3 - 2 * t)
-            self.c.place_configure(y=-int(self.c.winfo_height() * ease))
-            self.c.after(16, self.reveal)
-        except tk.TclError:
-            self.done = True
+    def draw(self) -> None:
+        now = self.time.monotonic()
+        t = now - self.start
+        c = self.c
+        w, h = max(2, c.winfo_width()), max(2, c.winfo_height())
+        self._prepare_glow(w, h)
+        cx, cy = w / 2, h / 2 - px(46)
+        out = self._span(now, self.outro_start, self.outro_start + self.OUTRO) if self.outro_start else 0.0
+        fade = 1 - self._ease(out)        # everything dims during the outro
+        c.delete("all")
+
+        # glow
+        if self.glows:
+            k = self._ease(self._span(t, 0.0, 0.9))
+            breathe = 0.85 + 0.15 * self.math.sin(t * 2.2) if t > 0.9 else 1.0
+            level = int(round(9 * k * breathe * fade))
+            c.create_image(cx, cy, image=self.glows[max(0, min(9, level))])
+
+        # rings rippling out from the logo
+        for i, start in enumerate((0.55, 0.95, 1.35, 1.95, 2.55)):
+            k = self._span(t, start, start + 1.4)
+            if 0 < k < 1:
+                r = self.size * (0.52 + 1.25 * self._ease(k))
+                color = blend(T.root, "#5d97ff", (1 - k) * 0.55 * fade)
+                c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=color, width=max(1, px(2)))
+
+        # logo: spring in, then a sweep of light, then still; drifts away at the end
+        if out > 0 and getattr(self, "outros", None):
+            c.create_image(cx, cy, image=self.outros[min(len(self.outros) - 1, int(out * len(self.outros)))])
+        elif t < self.INTRO:
+            idx = min(len(self.springs) - 1, int(t / self.INTRO * (len(self.springs) - 1)))
+            c.create_image(cx, cy, image=self.springs[idx])
+        elif self.shines and 0.85 <= t < 1.5:
+            idx = min(len(self.shines) - 1, int((t - 0.85) / 0.65 * len(self.shines)))
+            c.create_image(cx, cy, image=self.shines[idx])
+        else:
+            c.create_image(cx, cy, image=getattr(self, "logo_final", self.springs[-1]))
+
+        # the name, letter by letter
+        font = F["h1"]
+        total_w = font.measure(self.letters)
+        x = cx - total_w / 2
+        ty = cy + self.size / 2 + px(48)
+        for i, ch in enumerate(self.letters):
+            k = self._ease(self._span(t, 1.0 + i * 0.05, 1.32 + i * 0.05))
+            if k > 0:
+                c.create_text(x, ty + (1 - k) * px(10), text=ch, font=font, anchor="w",
+                              fill=blend(T.root, T.text, k * fade))
+            x += font.measure(ch)
+
+        # credit
+        k = self._ease(self._span(t, 1.6, 2.0)) * fade
+        if k > 0:
+            credit = "Made by " + core.APP_AUTHOR
+            fw = F["small_bold"].measure(credit) + (px(28) if self.avatar else 0)
+            x, y = cx - fw / 2, ty + px(38)
+            if self.avatar and k > 0.6:
+                c.create_image(x + px(11), y, image=self.avatar)
+            c.create_text(x + (px(28) if self.avatar else 0), y, text=credit, anchor="w", font=F["small_bold"],
+                          fill=blend(T.root, T.muted, k))
+
+        # loading bar that follows what the app is doing
+        status, ready = self.app_status()
+        if ready and self.ready_at is None:
+            self.ready_at = now
+        k = self._ease(self._span(t, self.BAR_FROM, self.BAR_FROM + 0.35)) * fade
+        if k > 0:
+            bw, by = px(220), h - px(92)
+            target = min(0.9, (t - self.BAR_FROM) / (self.MIN_READY - self.BAR_FROM) * 0.9)
+            if ready:
+                target = min(1.0, 0.9 + (now - self.ready_at) / 0.3 * 0.1)
+                target = max(target, (t - self.BAR_FROM) / (self.MIN_READY - self.BAR_FROM))
+            fill = max(0.0, min(1.0, target))
+            track = blend(T.root, T.track, k)
+            c.create_line(cx - bw / 2, by, cx + bw / 2, by, fill=track, width=px(3), capstyle="round")
+            if fill > 0.02:
+                c.create_line(cx - bw / 2, by, cx - bw / 2 + bw * fill, by, width=px(3), capstyle="round",
+                              fill=blend(T.root, T.accent, k))
+            c.create_text(cx, by + px(22), text=status, font=F["small"], fill=blend(T.root, T.muted, k))
+            c.create_text(cx, h - px(26), text=f"Version {core.VERSION}  ·  {core.version_name()}",
+                          font=F["small"], fill=blend(T.root, T.faint, k))
+            if self.outro_start is None and fill >= 1.0 and t >= self.MIN_READY:
+                self.outro_start = now
+        if self.outro_start is None and t >= self.MAX_WAIT:
+            self.outro_start = now
+        if self.outro_start and now - self.outro_start >= self.OUTRO:
+            self.finish()
+
+    # -- ending --
+    def skip(self) -> None:
+        if self.outro_start is None:
+            self.outro_start = self.time.monotonic()
 
     def finish(self) -> None:
+        if self.done:
+            return
         self.done = True
+        root = self.app.root
+        try:  # a quick dip through black hides the switch to the app
+            root.attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
         try:
             self.c.destroy()
+        except tk.TclError:
+            pass
+        self._fade_in(0)
+        for fn in self.on_done:
+            try:
+                root.after(50, fn)
+            except tk.TclError:
+                pass
+
+    def _fade_in(self, step: int) -> None:
+        try:
+            self.app.root.attributes("-alpha", min(1.0, step / 12))
+            if step < 12:
+                self.app.root.after(18, lambda: self._fade_in(step + 1))
         except tk.TclError:
             pass
 
@@ -1005,6 +1163,9 @@ class Dialog(tk.Toplevel):
         self.destroy()
 
     def show(self):
+        splash = getattr(self.app, "splash", None)
+        if splash and not splash.done:  # a question needs answering: don't hide it behind the intro
+            splash.finish()
         self.update_idletasks()
         parent = self.app.root
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
@@ -2603,7 +2764,10 @@ class App:
             missing = [n for n, k in (("spotDL", "spotdl"), ("FFmpeg", "ffmpeg")) if not status[k]]
             self.log(f"! Missing: {', '.join(missing)}. Open Setup & tools to install.", "warn")
             if not self.smoke_test or os.environ.get("MDS_SHOW_SETUP"):
-                self.root.after(300, self.open_tools)
+                if self.splash and not self.splash.done:
+                    self.splash.on_done.append(self.open_tools)
+                else:
+                    self.root.after(300, self.open_tools)
         self.refresh_idle_status()
 
     # ---------- drives ----------
