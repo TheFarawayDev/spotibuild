@@ -1340,6 +1340,16 @@ class SettingsDialog(Dialog):
             Toggle(pc_tab, "Use the app's own dark title bar", self.title_bar,
                    sub="Switch off to use the standard Windows title bar (after restarting the app).").pack(anchor="w")
 
+        self.field_label(pc_tab, "Finding songs")
+        self.lookup_names = dict(core.LOOKUP_MODES)
+        self.lookup = tk.StringVar(value=self.lookup_names.get(s.lookup, self.lookup_names["auto"]))
+        Dropdown(pc_tab, self.lookup, list(self.lookup_names.values()), width=280).pack(anchor="w")
+        label(pc_tab, "Spotify's API (through spotDL) handles any size of playlist but can be rate-limited. "
+                      "Spotify's public page needs no keys and is never rate-limited: SpotiBuild then finds "
+                      "each song on YouTube Music itself (up to 100 songs per playlist). Automatic uses the "
+                      "public page when Spotify is limiting the API.",
+              fg=T.muted, font=F["small"], wraplength=px(500)).pack(fill="x", pady=(px(6), 0))
+
         self.field_label(pc_tab, "Spotify API keys (optional)")
         label(pc_tab, "If syncs stall with a “rate/request limit” message, create your own free keys and "
                       "paste them here.", fg=T.muted, font=F["small"], wraplength=px(500)).pack(fill="x")
@@ -1541,6 +1551,7 @@ class SettingsDialog(Dialog):
         s.auto_sync, s.threads = self.auto_sync.get(), int(self.threads.get() or 8)
         s.system_title_bar = not self.title_bar.get()
         s.splash = self.splash.get()
+        s.lookup = next((k for k, v in self.lookup_names.items() if v == self.lookup.get()), "auto")
         s.save()
         self.result = True
         self.destroy()

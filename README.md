@@ -7,6 +7,10 @@ By **TheFarawayDev**.
 - **Drive detection**: removable drives (`D:`–`Z:`, `/media`, `/run/media`, `/mnt`) show up automatically, or pick any folder.
 - **One folder per playlist**, named after the playlist, with the drive's setup saved in `.music_drive_sync.json`.
 - **Incremental sync** via a per-folder `.sync.spotdl` state file: only new songs download.
+- **Works without Spotify's API**: SpotiBuild's own finder reads a playlist from Spotify's public
+  embed page (no keys, no API rate limits; first 100 songs), matches each song on YouTube Music
+  (title, artists and length) and downloads it with the yt-dlp, ytmusicapi and mutagen that come
+  with spotDL. Used automatically after Spotify rate-limits the API, or always if chosen.
 - **Fast re-syncs**: an unchanged playlist (up to 100 songs) is confirmed from Spotify's public
   embed page in one request and spotDL isn't run at all; otherwise spotDL runs with its metadata
   cache, link preloading, 8 threads and no lyrics lookups unless lyrics are wanted.

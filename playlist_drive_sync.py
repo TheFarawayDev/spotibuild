@@ -47,6 +47,7 @@ import shutil
 import signal
 import string
 import subprocess
+import tempfile
 import time
 import sys
 import urllib.request
@@ -65,8 +66,16 @@ AUTHOR_URL = "https://github.com/TheFarawayDev"
 AVATAR_URL = "https://github.com/TheFarawayDev.png?size=160"
 RELEASES_URL = "https://github.com/TheFarawayDev/spotibuild/releases"
 
+# How SpotiBuild finds a playlist's songs (Settings -> This computer -> Finding songs).
+LOOKUP_MODES = {
+    "auto": "Automatic (recommended)",
+    "spotify": "Spotify's API only (spotDL)",
+    "public": "Public page only (no keys)",
+}
+
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.7.0", "Current", "Finds songs without Spotify's API when it is rate-limited (no keys needed)"),
     ("1.6.1", "Seaglass", "MusicDriveSync is now called SpotiBuild"),
     ("1.6.0", "Breakwater", "Playlists that work on MP3 players, a new Activity panel, a better progress bar"),
     ("1.5.0", "Tidal", "New logo, blue and grey look, About page, startup animation"),
@@ -92,7 +101,7 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.6.1"  # the release workflow stamps this from the git tag
+VERSION = "1.7.0"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -433,6 +442,7 @@ class AppSettings:
     speed_version: int = 0    # settings migrations (1: threads default raised from 4 to 8)
     splash: bool = True       # play the short startup animation
     slow_until: str = ""      # after Spotify rate-limits us: look up fewer songs at once until then
+    lookup: str = "auto"      # how songs are found: see LOOKUP_MODES
     system_title_bar: bool = False  # Windows: use the standard title bar instead of the app's own
 
     @classmethod
@@ -452,6 +462,8 @@ class AppSettings:
                     pass
             else:
                 setattr(out, name, str(value))
+        if out.lookup not in LOOKUP_MODES:
+            out.lookup = "auto"
         if out.speed_version < 1:  # 4 was the old default; 8 is noticeably faster
             if out.threads == 4:
                 out.threads = 8
@@ -1426,7 +1438,7 @@ def rate_limit_message(settings: Optional["AppSettings"], wait: Optional[int]) -
     return ("Spotify is rate-limiting the shared spotDL key. Adding your own free Spotify API keys in "
             "Settings avoids this.")
 _FOUND_RE = re.compile(r"\bFound (\d+) songs in\b")
-_SONG_STATUS_RE = re.compile(r": (Downloading|Converting|Embedding metadata|Processing|Done)$")
+_SONG_STATUS_RE = re.compile(r": (Searching|Downloading|Converting|Embedding metadata|Processing|Done)$")
 
 
 def classify_spotdl_line(line: str) -> str:
@@ -1626,7 +1638,7 @@ def parse_embed_tracks(page: str) -> list[str]:
     return out
 
 
-_track_cache: dict[str, tuple[float, Optional[list[str]]]] = {}
+_track_cache: dict[str, tuple[float, Optional[tuple[list[str], list[dict]]]]] = {}
 
 
 def prefetch_track_ids(playlists: list[Playlist]) -> None:
@@ -1637,23 +1649,75 @@ def prefetch_track_ids(playlists: list[Playlist]) -> None:
     if len(ids) < 2:
         return
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(ids))) as pool:
-        for pid, result in zip(ids, pool.map(lambda i: fetch_track_ids(i, cached=False), ids)):
-            _track_cache[pid] = (time.monotonic(), result)
+        list(pool.map(lambda i: fetch_embed(i, cached=False), ids))
 
 
-def fetch_track_ids(playlist_id: str, cached: bool = True) -> Optional[list[str]]:
-    """The playlist's song IDs from the public embed page (one quick request, no login).
-    None when unknown: offline, page changed, or too long to be listed in full."""
+def parse_embed_tracklist(page: str) -> list[dict]:
+    """Songs (id, title, artists, duration in ms) from a Spotify embed page's data."""
+    m = re.search(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', page, re.S)
+    if not m:
+        return []
+    try:
+        data = json.loads(m.group(1))
+    except ValueError:
+        return []
+
+    def find_list(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("trackList"), list):
+                return node["trackList"]
+            for value in node.values():
+                found = find_list(value)
+                if found is not None:
+                    return found
+        elif isinstance(node, list):
+            for value in node:
+                found = find_list(value)
+                if found is not None:
+                    return found
+        return None
+
+    out, seen = [], set()
+    for item in find_list(data) or []:
+        if not isinstance(item, dict):
+            continue
+        tm = re.match(r"spotify:track:([A-Za-z0-9]{22})$", str(item.get("uri", "")))
+        title = str(item.get("title") or item.get("name") or "").strip()
+        if not tm or not title or tm.group(1) in seen:
+            continue
+        seen.add(tm.group(1))
+        artists = [a.strip(" \u00a0") for a in re.split(r",\s*", str(item.get("subtitle") or "")) if a.strip(" \u00a0")]
+        duration = item.get("duration")
+        out.append({"id": tm.group(1), "title": title, "artists": artists or ["Unknown Artist"],
+                    "duration": int(duration) if isinstance(duration, (int, float)) else 0,
+                    "explicit": bool(item.get("isExplicit"))})
+    return out
+
+
+def fetch_embed(playlist_id: str, cached: bool = True) -> Optional[tuple[list[str], list[dict]]]:
+    """(song IDs, song details) from the playlist's public embed page: one quick
+    request, no login and no Spotify API. None when offline or the page changed."""
     hit = _track_cache.get(playlist_id) if cached else None
     if hit and time.monotonic() - hit[0] < 60:
         return hit[1]
     data = _http_get(f"https://open.spotify.com/embed/playlist/{playlist_id}", limit=3_000_000, timeout=10)
-    if not data:
+    result = None
+    if data:
+        page = data.decode("utf-8", "replace")
+        details = parse_embed_tracklist(page)
+        ids = [t["id"] for t in details] or parse_embed_tracks(page)
+        result = (ids, details) if ids else None
+    _track_cache[playlist_id] = (time.monotonic(), result)
+    return result
+
+
+def fetch_track_ids(playlist_id: str, cached: bool = True) -> Optional[list[str]]:
+    """The playlist's song IDs, or None when unknown (offline, page changed, or too
+    long for the embed page to list in full)."""
+    got = fetch_embed(playlist_id, cached)
+    if not got or len(got[0]) >= EMBED_LIMIT:
         return None
-    ids = parse_embed_tracks(data.decode("utf-8", "replace"))
-    if not ids or len(ids) >= EMBED_LIMIT:
-        return None
-    return ids
+    return got[0]
 
 
 def song_fingerprint(cfg: DriveConfig) -> str:
@@ -1690,7 +1754,7 @@ def playlist_unchanged(cfg: DriveConfig, playlist: Playlist, folder: Path) -> Op
     state = read_json(folder / QUICK_NAME)
     if not isinstance(state, dict) or not state.get("complete") or state.get("settings") != song_fingerprint(cfg):
         return None
-    if not (folder / STATE_NAME).is_file():
+    if not (folder / STATE_NAME).is_file() and not (folder / DIRECT_NAME).is_file():
         return None
     pid = parse_playlist_id(playlist.url)
     ids = fetch_track_ids(pid) if pid else None
@@ -1699,6 +1763,223 @@ def playlist_unchanged(cfg: DriveConfig, playlist: Playlist, folder: Path) -> Op
     if ids != state.get("tracks"):
         return False
     return count_tracks(folder) >= len(ids)  # songs deleted by hand? then sync properly
+
+
+# --------------------------------------------------------------------------
+# SpotiBuild's own finder: songs from Spotify's public page, audio from YouTube
+# Music; no Spotify API, so no keys and no Spotify rate limits.
+# --------------------------------------------------------------------------
+
+ENV_DIRECT = "MUSICDRIVESYNC_DIRECT"   # tests: a command (JSON list) to run instead of the helper
+DIRECT_NAME = ".mds_direct.json"       # per-playlist: songs fetched by the own finder
+_tool_python_cache: dict[str, Optional[str]] = {}
+
+
+def tool_python(tools: Tools) -> Optional[str]:
+    """The Python that spotDL is installed in (it has yt-dlp, ytmusicapi and mutagen)."""
+    key = " ".join(tools.spotdl)
+    if key in _tool_python_cache:
+        return _tool_python_cache[key]
+    candidates: list[str] = []
+    cmd = tools.spotdl
+    if len(cmd) >= 3 and cmd[1] == "-m":
+        candidates.append(cmd[0])
+    exe = shutil.which(cmd[0]) or cmd[0]
+    if IS_WINDOWS:
+        here = Path(exe).resolve().parent
+        candidates += [str(here / "python.exe"), str(here.parent / "python.exe")]
+    else:
+        try:
+            first = Path(exe).read_bytes()[:300].split(b"\n")[0].decode("utf-8", "replace")
+            if first.startswith("#!"):
+                parts = first[2:].strip().split()
+                if parts and parts[0].endswith("/env") and len(parts) > 1:
+                    found = shutil.which(parts[1])
+                    if found:
+                        candidates.append(found)
+                elif parts:
+                    candidates.append(parts[0])
+        except OSError:
+            pass
+    candidates += [c[0] for c in [find_python() or []] if c]
+    result = None
+    for py in candidates:
+        if not py or not (Path(py).is_file() or shutil.which(py)):
+            continue
+        try:
+            ok = subprocess.run([py, "-c", "import yt_dlp, ytmusicapi, mutagen"], capture_output=True,
+                                timeout=60, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        if ok:
+            result = py
+            break
+    _tool_python_cache[key] = result
+    return result
+
+
+def direct_file_name(cfg: DriveConfig, song: dict, position: int, total: int) -> str:
+    """The same file name spotDL would give the song, so both ways share files."""
+    artists = ", ".join(song["artists"])
+    values = {"{artists}": artists, "{artist}": song["artists"][0], "{title}": song["title"],
+              "{album}": "", "{album-artist}": song["artists"][0], "{output-ext}": cfg.audio_format,
+              "{list-position}": str(position).zfill(len(str(total))), "{list-length}": str(total),
+              "{track-number}": str(position).zfill(2), "{year}": "", "{date}": "", "{genre}": ""}
+    name = cfg.template
+    for key, value in values.items():
+        if key != "{output-ext}":
+            value = "".join(ch for ch in value if ch not in '/?\\*|<>')
+            value = re.sub(r"\s{2,}", " ", value).replace('"', "'").replace(":", "-")
+        name = name.replace(key, value)
+    name = re.sub(r"\{[a-z-]+\}", "", name).strip()
+    if cfg.simple_names:  # like spotDL --restrict ascii
+        import unicodedata
+
+        name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    return Path(name).name or f"Track {position}.{cfg.audio_format}"
+
+
+def direct_sync(tools: Tools, cfg: DriveConfig, playlist: Playlist, folder: Path, ui: ConsoleUI,
+                settings: Optional[AppSettings]) -> Optional[bool]:
+    """Sync a playlist without the Spotify API. Returns None when it can't be used here
+    (offline, page changed, spotDL's Python missing), so the caller can fall back."""
+    pid = parse_playlist_id(playlist.url)
+    got = fetch_embed(pid) if pid else None
+    if not got or not got[1]:
+        ui.warn("Couldn't read the song list from Spotify's public page.")
+        return None
+    songs = got[1]
+    partial = len(songs) >= EMBED_LIMIT
+    if cfg.skip_explicit:
+        songs = [s for s in songs if not s.get("explicit")]
+    override = os.environ.get(ENV_DIRECT, "").strip()
+    py = None if override else tool_python(tools)
+    if not override and not py:
+        ui.warn("SpotiBuild's own finder needs the Python that spotDL is installed in; it wasn't found.")
+        return None
+
+    total = len(songs)
+    for i, song in enumerate(songs, 1):
+        song["position"] = i
+        song["file"] = direct_file_name(cfg, song, i, total)
+    try:
+        present = {p.name.lower() for p in folder.iterdir() if p.is_file()}
+    except OSError:
+        present = set()
+    missing = [s for s in songs if s["file"].lower() not in present]
+    ui.info(f"Found {total} songs on Spotify's public page (no Spotify API needed); "
+            f"{len(missing)} to download.")
+    if partial:
+        ui.warn(f"Spotify's public page lists only the first {EMBED_LIMIT} songs of a playlist; the rest sync "
+                "when Spotify's API is available again.")
+
+    code = 0
+    if missing:
+        job = {"folder": str(folder), "format": cfg.audio_format, "bitrate": cfg.bitrate,
+               "ffmpeg": tools.ffmpeg, "deno": find_deno(), "threads": settings.threads if settings else 4,
+               "cookie_file": (settings.cookie_file.strip() if settings and settings.cookie_file.strip()
+                               and Path(settings.cookie_file.strip()).is_file() else None),
+               "album": playlist.name if cfg.playlist_album else None, "tracks": missing}
+        helper_dir = Path(tempfile.mkdtemp(prefix="spotibuild-"))
+        try:
+            if override:
+                cmd = json.loads(override)
+            else:
+                from musicdrivesync_direct import HELPER_SOURCE
+
+                helper = helper_dir / "spotibuild_finder.py"
+                helper.write_text(HELPER_SOURCE, encoding="utf-8")
+                cmd = [py, "-u", str(helper)]
+            code = run_capture(cmd, folder, ui, json.dumps(job))
+        finally:
+            shutil.rmtree(helper_dir, ignore_errors=True)
+
+    # Remember what is on the drive, and the playlist order for MP3 players
+    try:
+        present = {p.name.lower() for p in folder.iterdir() if p.is_file()}
+    except OSError:
+        present = set()
+    have = [s for s in songs if s["file"].lower() in present]
+    old = read_json(folder / DIRECT_NAME)
+    gone = [t for t in (old.get("tracks", []) if isinstance(old, dict) else [])
+            if t.get("id") not in {s["id"] for s in songs}]
+    try:
+        write_json_atomic(folder / DIRECT_NAME, {"tracks": [{k: s[k] for k in ("id", "title", "artists", "file")}
+                                                            for s in songs], "checked": now_stamp()})
+    except OSError:
+        pass
+    if gone:
+        ui.info(f"{len(gone)} song(s) left the playlist on Spotify; they stay on the drive.")
+    state = read_json(folder / QUICK_NAME)
+    state = state if isinstance(state, dict) else {}
+    state.update({"tracks": [s["id"] for s in songs], "complete": len(have) == total and not partial,
+                  "settings": song_fingerprint(cfg), "checked": now_stamp(),
+                  "order": [s["file"] for s in songs]})
+    try:
+        write_json_atomic(folder / QUICK_NAME, state)
+    except OSError:
+        pass
+    new_files = len([s for s in missing if s["file"].lower() in present])
+    ui.ok(f"{total} songs in playlist, {new_files} new file(s) on the drive (SpotiBuild's own finder).")
+    if ui.cancelled:
+        return False
+    return code == 0 and len(have) == total
+
+
+def run_capture(cmd: list[str], folder: Path, ui: ConsoleUI, stdin_text: Optional[str] = None) -> int:
+    """Run a helper that prints spotDL-style lines and show them like spotDL's."""
+    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    try:
+        proc = subprocess.Popen(cmd, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                                text=True, encoding="utf-8", errors="replace", env=env,
+                                creationflags=NO_WINDOW, start_new_session=not IS_WINDOWS)
+    except OSError as exc:
+        ui.err(f"Could not start SpotiBuild's finder: {exc}")
+        return 127
+    ui.set_process(proc)
+    try:
+        if stdin_text is not None:
+            try:
+                proc.stdin.write(stdin_text)
+                proc.stdin.close()
+            except OSError:
+                pass
+        for raw in proc.stdout:
+            line = ANSI_RE.sub("", raw).rstrip()
+            if not line.strip():
+                continue
+            kind = classify_spotdl_line(line)
+            if kind == "progress":
+                match = _PROGRESS_RE.search(line)
+                ui.progress(int(match.group(1)), int(match.group(2)))
+            ui.output(line, kind)
+        code = proc.wait()
+    finally:
+        ui.set_process(None)
+    return 130 if ui.cancelled else code
+
+
+def use_own_finder(settings: Optional[AppSettings]) -> bool:
+    """Should this sync find songs without Spotify's API?"""
+    if not settings:
+        return False
+    if settings.lookup == "public":
+        return True
+    if settings.lookup == "auto":
+        until = parse_time(settings.slow_until)
+        return bool(until and datetime.now() < until)  # Spotify limited us recently
+    return False
+
+
+def finish_direct(cfg: DriveConfig, playlist: Playlist, folder: Path, ui: ConsoleUI, result: bool) -> bool:
+    playlist.last_synced = now_stamp()
+    cfg.save()
+    if cfg.save_cover and not ui.cancelled and save_playlist_cover(playlist, folder):
+        ui.info("Playlist cover saved as folder.jpg.")
+    if not ui.cancelled:
+        prepare_for_player(cfg, playlist, folder, ui)
+    return result
 
 
 def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Optional[bool],
@@ -1710,7 +1991,7 @@ def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Opt
     ui.info(f"Folder: {folder}")
 
     state = folder / STATE_NAME
-    first_run = not state.is_file()
+    first_run = not state.is_file() and not (folder / DIRECT_NAME).is_file()
     before_files = count_tracks(folder)
     old_songs = state_songs(state)
 
@@ -1727,8 +2008,22 @@ def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Opt
                 prepare_for_player(cfg, playlist, folder, ui)
             return True
 
+    if use_own_finder(settings):
+        if settings and settings.lookup == "auto":
+            ui.info("Spotify limited look-ups recently, so SpotiBuild finds the songs itself this time.")
+        result = direct_sync(tools, cfg, playlist, folder, ui, settings)
+        if result is not None:
+            return finish_direct(cfg, playlist, folder, ui, result)
+        if settings and settings.lookup == "public":
+            return False
+
     ui.info("First sync for this playlist; this can take a while." if first_run else "Checking for changes…")
     code = run_spotdl(tools, cfg, playlist, folder, False, ui, settings)  # never deletes
+    if code == EXIT_RATE_LIMITED and settings and settings.lookup == "auto" and not ui.cancelled:
+        ui.info("Switching to SpotiBuild's own finder (Spotify's public page + YouTube Music)…")
+        result = direct_sync(tools, cfg, playlist, folder, ui, settings)
+        if result is not None:
+            return finish_direct(cfg, playlist, folder, ui, result)
     if code != 0:
         if not ui.cancelled:
             ui.err(f"spotDL stopped with an error (code {code}) for '{playlist.name}'.")
