@@ -232,6 +232,42 @@ def main() -> int:
     assert core.filesystem_advice("NTFS", core.DriveConfig(root=work)) == ""
     print("[ok] warns when an MP3 player's drive isn't FAT32")
 
+    # Quick check: an unchanged playlist is confirmed without running spotDL at all
+    page = 'x"uri":"spotify:track:AAAAAAAAAAAAAAAAAAAAAA" y spotify:track:BBBBBBBBBBBBBBBBBBBBBB ' \
+           'spotify:track:AAAAAAAAAAAAAAAAAAAAAA'
+    assert core.parse_embed_tracks(page) == ["A" * 22, "B" * 22]
+    qcfg = core.DriveConfig(root=work / "quick")
+    qcfg.initialize("Music", "mp3")
+    qpl = core.Playlist(url="https://open.spotify.com/playlist/37i9dQZF1DX0XUsuxWHRQd", folder="Q", name="Q")
+    qcfg.playlists.append(qpl)
+    qdir = qcfg.playlist_dir(qpl)
+    qdir.mkdir(parents=True)
+    qsongs = [{"url": f"https://open.spotify.com/track/{c * 22}", "name": c} for c in "AB"]
+    (qdir / core.STATE_NAME).write_text(json.dumps({"type": "sync", "query": [qpl.url], "songs": qsongs}))
+    for c in "AB":
+        (qdir / f"Artist - {c}.mp3").write_bytes(b"x")
+    core.save_quick_state(qdir, qcfg, qsongs, True)
+    real_fetch = core.fetch_track_ids
+    try:
+        core.fetch_track_ids = lambda pid, cached=True: ["A" * 22, "B" * 22]
+        broken = core.Tools(["this-command-does-not-exist"], "4.6.0", "ffmpeg")
+        assert core.sync_playlist(broken, qcfg, qpl, None, False, ui), "unchanged playlist should skip spotDL"
+        assert qpl.last_synced
+        core.fetch_track_ids = lambda pid, cached=True: ["A" * 22, "C" * 22]
+        assert core.playlist_unchanged(qcfg, qpl, qdir) is False
+        core.fetch_track_ids = lambda pid, cached=True: None
+        assert core.playlist_unchanged(qcfg, qpl, qdir) is None  # can't tell: run spotDL
+        qcfg.audio_format = "flac"  # different files wanted: never skip
+        core.fetch_track_ids = lambda pid, cached=True: ["A" * 22, "B" * 22]
+        assert core.playlist_unchanged(qcfg, qpl, qdir) is None
+    finally:
+        core.fetch_track_ids = real_fetch
+    cmd = core.build_spotdl_command(core.Tools(["spotdl"], "4.6.0", "ffmpeg"), qcfg, qpl, qdir, False,
+                                    core.AppSettings())
+    assert "--use-cache-file" in cmd and "--preload" in cmd and cmd[cmd.index("--threads") + 1] == "8", cmd
+    assert "--lyrics" in cmd and "musixmatch" not in cmd, cmd
+    print("[ok] speed: unchanged playlists skip spotDL, metadata cache, preload, 8 at once, no lyrics lookups")
+
     print("All engine tests passed.")
     return 0
 

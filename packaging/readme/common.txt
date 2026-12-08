@@ -85,7 +85,25 @@ COMMAND LINE (optional, for scripts and scheduled tasks)
   MusicDriveSync --path <drive> --every 15           set the auto-sync interval (0 = off)
   MusicDriveSync --path <drive> --device mp3player   set up for an AGPTEK / MP3 player
   MusicDriveSync --path <drive> --sync-all --eject   sync, then eject safely
+  MusicDriveSync --path <drive> --sync-all --full    check every song, even unchanged playlists
   MusicDriveSync --list-drives | --check | --version | --cli
+
+
+SPEED
+-----
+* Playlists that haven't changed on Spotify are confirmed with one quick
+  look-up and skipped, so repeat and automatic syncs take seconds.
+  (Playlists over 100 songs are always checked in full by spotDL.)
+  Right-click a playlist -> "Check every song again" forces a full check.
+* Song details already looked up are remembered, download links are found
+  while other songs are still being looked up, and 8 songs are handled at
+  once (Settings -> This computer: up to 16).
+* Lyrics are only looked up when "Save synced lyrics" is on.
+* The biggest speed-up for large playlists: your own free Spotify keys
+  (Settings -> This computer). Without them Spotify often limits requests
+  and spotDL has to wait.
+* MP3 files are about a third the size of FLAC, so they copy to a USB
+  player much faster.
 
 
 TROUBLESHOOTING
