@@ -1,0 +1,904 @@
+"""
+Spotify-style widgets for MusicDriveSync, drawn on Tk canvases.
+
+Rounded shapes are rendered with Pillow (anti-aliased) when it's available,
+and fall back to plain canvas shapes when it isn't, so the app always works.
+Everything here only touches Tk from the Tk thread.
+"""
+
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import font as tkfont
+from typing import Callable, Optional, Sequence
+
+try:  # smooth edges
+    from PIL import Image, ImageDraw, ImageTk
+except Exception:  # pragma: no cover
+    Image = None
+
+
+# --------------------------------------------------------------------------
+# Palette (Spotify-like) and fonts
+# --------------------------------------------------------------------------
+
+class T:
+    root = "#000000"       # window background (gaps between panels)
+    bg = "#121212"         # panels
+    sidebar = "#121212"
+    surface = "#181818"    # cards
+    surface2 = "#1f1f1f"   # hover
+    raised = "#2a2a2a"     # inputs, secondary buttons
+    raised_hover = "#333333"
+    border = "#2a2a2a"
+    text = "#ffffff"
+    muted = "#b3b3b3"
+    faint = "#727272"
+    accent = "#1ed760"
+    accent_hover = "#3be477"
+    accent_text = "#000000"
+    select = "#2a2a2a"
+    hover = "#1f1f1f"
+    danger = "#f3727f"
+    danger_hover = "#ff8b96"
+    warn = "#ffa42b"
+    info = "#4cb3ff"
+    menu = "#282828"
+    menu_hover = "#3e3e3e"
+
+
+F: dict[str, tkfont.Font] = {}
+SCALE = 1.0
+
+
+def px(n: float) -> int:
+    return int(round(n * SCALE))
+
+
+def init(root: tk.Tk, ui: str, mono: str, base: int, scale: float) -> None:
+    """Create the shared fonts (called once by the window)."""
+    global SCALE
+    SCALE = scale
+    F.update({
+        "body": tkfont.Font(root, family=ui, size=base),
+        "bold": tkfont.Font(root, family=ui, size=base, weight="bold"),
+        "small": tkfont.Font(root, family=ui, size=base - 1),
+        "small_bold": tkfont.Font(root, family=ui, size=base - 1, weight="bold"),
+        "label": tkfont.Font(root, family=ui, size=base - 2, weight="bold"),
+        "h2": tkfont.Font(root, family=ui, size=base + 3, weight="bold"),
+        "h1": tkfont.Font(root, family=ui, size=base + 16, weight="bold"),
+        "mono": tkfont.Font(root, family=mono, size=base - 1),
+    })
+
+
+def _rgb(color: str) -> tuple[int, int, int]:
+    color = color.lstrip("#")
+    return int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16)
+
+
+def blend(a: str, b: str, t: float) -> str:
+    """Mix colour a toward b by t (0..1)."""
+    ra, rb = _rgb(a), _rgb(b)
+    return "#%02x%02x%02x" % tuple(int(ra[i] + (rb[i] - ra[i]) * t) for i in range(3))
+
+
+# --------------------------------------------------------------------------
+# Anti-aliased shapes (cached PhotoImages)
+# --------------------------------------------------------------------------
+
+_cache: dict[tuple, object] = {}
+
+
+def _remember(key, photo):
+    if len(_cache) > 600:
+        _cache.clear()
+    _cache[key] = photo
+    return photo
+
+
+def round_image(w: int, h: int, r: int, fill: str, bg: str, outline: Optional[str] = None,
+                width: int = 0):
+    """A rounded rectangle of size w×h on a solid background, or None without Pillow."""
+    if Image is None or w < 2 or h < 2:
+        return None
+    key = ("rr", w, h, r, fill, bg, outline, width)
+    if key in _cache:
+        return _cache[key]
+    s = 4
+    img = Image.new("RGB", (w * s, h * s), bg)
+    d = ImageDraw.Draw(img)
+    r = max(0, min(r, w // 2, h // 2))
+    if outline and width:
+        d.rounded_rectangle((0, 0, w * s - 1, h * s - 1), r * s, fill=outline)
+        i = width * s
+        d.rounded_rectangle((i, i, w * s - 1 - i, h * s - 1 - i), max(0, (r - width)) * s, fill=fill)
+    else:
+        d.rounded_rectangle((0, 0, w * s - 1, h * s - 1), r * s, fill=fill)
+    return _remember(key, ImageTk.PhotoImage(img.resize((w, h), Image.LANCZOS)))
+
+
+def circle_image(d: int, fill: str, bg: str, ring: Optional[str] = None, ring_w: int = 0,
+                 dot: Optional[str] = None, dot_d: int = 0):
+    if Image is None or d < 2:
+        return None
+    key = ("c", d, fill, bg, ring, ring_w, dot, dot_d)
+    if key in _cache:
+        return _cache[key]
+    s = 4
+    img = Image.new("RGB", (d * s, d * s), bg)
+    dr = ImageDraw.Draw(img)
+    if ring and ring_w:
+        dr.ellipse((0, 0, d * s - 1, d * s - 1), fill=ring)
+        i = ring_w * s
+        dr.ellipse((i, i, d * s - 1 - i, d * s - 1 - i), fill=fill)
+    else:
+        dr.ellipse((0, 0, d * s - 1, d * s - 1), fill=fill)
+    if dot and dot_d:
+        o = (d - dot_d) * s // 2
+        dr.ellipse((o, o, o + dot_d * s, o + dot_d * s), fill=dot)
+    return _remember(key, ImageTk.PhotoImage(img.resize((d, d), Image.LANCZOS)))
+
+
+def draw_round(c: tk.Canvas, x: int, y: int, w: int, h: int, r: int, fill: str, bg: str,
+               outline: Optional[str] = None, width: int = 0, tags: str = "shape") -> None:
+    img = round_image(w, h, r, fill, bg, outline, width)
+    if img is not None:
+        c.create_image(x, y, image=img, anchor="nw", tags=tags)
+        return
+    r = max(0, min(r, w // 2, h // 2))
+    x2, y2 = x + w - 1, y + h - 1
+    pts = [x + r, y, x2 - r, y, x2, y, x2, y + r, x2, y2 - r, x2, y2, x2 - r, y2, x + r, y2,
+           x, y2, x, y2 - r, x, y + r, x, y]
+    c.create_polygon(pts, smooth=True, splinesteps=16, fill=fill, outline=outline or fill,
+                     width=width or 1, tags=tags)
+
+
+def draw_circle(c: tk.Canvas, cx: float, cy: float, d: int, fill: str, bg: str, ring: Optional[str] = None,
+                ring_w: int = 0, dot: Optional[str] = None, dot_d: int = 0, tags: str = "shape") -> None:
+    img = circle_image(d, fill, bg, ring, ring_w, dot, dot_d)
+    if img is not None:
+        c.create_image(int(cx - d / 2), int(cy - d / 2), image=img, anchor="nw", tags=tags)
+        return
+    c.create_oval(cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2, fill=fill,
+                  outline=ring or fill, width=ring_w or 1, tags=tags)
+    if dot and dot_d:
+        c.create_oval(cx - dot_d / 2, cy - dot_d / 2, cx + dot_d / 2, cy + dot_d / 2, fill=dot,
+                      outline=dot, tags=tags)
+
+
+# --------------------------------------------------------------------------
+# Icons (line drawings, scale with the size passed in)
+# --------------------------------------------------------------------------
+
+def icon_plus(c, cx, cy, s, color):
+    w = max(2, s // 8)
+    c.create_line(cx - s / 2, cy, cx + s / 2, cy, fill=color, width=w, capstyle="round")
+    c.create_line(cx, cy - s / 2, cx, cy + s / 2, fill=color, width=w, capstyle="round")
+
+
+def icon_sync(c, cx, cy, s, color):
+    w = max(2, s // 8)
+    r = s / 2
+    c.create_arc(cx - r, cy - r, cx + r, cy + r, start=20, extent=150, style="arc", outline=color, width=w)
+    c.create_arc(cx - r, cy - r, cx + r, cy + r, start=200, extent=150, style="arc", outline=color, width=w)
+    a = s * 0.28
+    c.create_polygon(cx + r - a, cy - a * 0.2, cx + r + a, cy - a * 0.2, cx + r, cy + a, fill=color, outline=color)
+    c.create_polygon(cx - r - a, cy + a * 0.2, cx - r + a, cy + a * 0.2, cx - r, cy - a, fill=color, outline=color)
+
+
+def icon_play(c, cx, cy, s, color):
+    c.create_polygon(cx - s * 0.32, cy - s * 0.42, cx + s * 0.45, cy, cx - s * 0.32, cy + s * 0.42,
+                     fill=color, outline=color)
+
+
+def icon_stop(c, cx, cy, s, color):
+    h = s * 0.34
+    c.create_rectangle(cx - h, cy - h, cx + h, cy + h, fill=color, outline=color)
+
+
+def icon_chevron(c, cx, cy, s, color):
+    w = max(2, s // 7)
+    c.create_line(cx - s * 0.35, cy - s * 0.15, cx, cy + s * 0.2, cx + s * 0.35, cy - s * 0.15,
+                  fill=color, width=w, capstyle="round", joinstyle="round")
+
+
+def icon_dots(c, cx, cy, s, color):
+    d = max(3, s // 5)
+    for dx in (-s * 0.36, 0, s * 0.36):
+        c.create_oval(cx + dx - d / 2, cy - d / 2, cx + dx + d / 2, cy + d / 2, fill=color, outline=color)
+
+
+def icon_search(c, cx, cy, s, color):
+    w = max(2, s // 8)
+    r = s * 0.32
+    c.create_oval(cx - r - s * 0.08, cy - r - s * 0.08, cx + r - s * 0.08, cy + r - s * 0.08, outline=color, width=w)
+    c.create_line(cx + s * 0.16, cy + s * 0.16, cx + s * 0.45, cy + s * 0.45, fill=color, width=w, capstyle="round")
+
+
+def icon_folder(c, cx, cy, s, color):
+    w = max(2, s // 9)
+    x0, y0, x1, y1 = cx - s / 2, cy - s * 0.36, cx + s / 2, cy + s * 0.4
+    c.create_line(x0, y1, x0, y0, cx - s * 0.08, y0, cx + s * 0.04, y0 + s * 0.12, x1, y0 + s * 0.12, x1, y1, x0, y1,
+                  fill=color, width=w, joinstyle="round")
+
+
+def icon_sliders(c, cx, cy, s, color):
+    w = max(2, s // 9)
+    for i, k in enumerate((0.25, 0.7, 0.4)):
+        y = cy - s * 0.35 + i * s * 0.35
+        c.create_line(cx - s / 2, y, cx + s / 2, y, fill=color, width=w, capstyle="round")
+        kx = cx - s / 2 + s * k
+        c.create_oval(kx - s * 0.12, y - s * 0.12, kx + s * 0.12, y + s * 0.12, fill=color, outline=color)
+
+
+def icon_download(c, cx, cy, s, color):
+    w = max(2, s // 8)
+    c.create_line(cx, cy - s * 0.45, cx, cy + s * 0.15, fill=color, width=w, capstyle="round")
+    c.create_line(cx - s * 0.28, cy - s * 0.1, cx, cy + s * 0.18, cx + s * 0.28, cy - s * 0.1,
+                  fill=color, width=w, capstyle="round", joinstyle="round")
+    c.create_line(cx - s * 0.45, cy + s * 0.45, cx + s * 0.45, cy + s * 0.45, fill=color, width=w, capstyle="round")
+
+
+def icon_open(c, cx, cy, s, color):
+    w = max(2, s // 8)
+    c.create_line(cx - s * 0.1, cy - s * 0.45, cx + s * 0.45, cy - s * 0.45, cx + s * 0.45, cy + s * 0.1,
+                  fill=color, width=w, capstyle="round", joinstyle="round")
+    c.create_line(cx + s * 0.4, cy - s * 0.4, cx - s * 0.1, cy + s * 0.1, fill=color, width=w, capstyle="round")
+    c.create_line(cx + s * 0.2, cy + s * 0.2, cx + s * 0.2, cy + s * 0.45, cx - s * 0.45, cy + s * 0.45,
+                  cx - s * 0.45, cy - s * 0.2, cx - s * 0.2, cy - s * 0.2,
+                  fill=color, width=w, capstyle="round", joinstyle="round")
+
+
+def icon_usb(c, cx, cy, s, color, accent=None):
+    """Filled USB stick for drive tiles."""
+    accent = accent or color
+    c.create_rectangle(cx - s * 0.22, cy - s * 0.5, cx + s * 0.22, cy - s * 0.18, fill="#9a9a9a", outline="")
+    c.create_rectangle(cx - s * 0.12, cy - s * 0.42, cx - s * 0.04, cy - s * 0.3, fill="#121212", outline="")
+    c.create_rectangle(cx + s * 0.04, cy - s * 0.42, cx + s * 0.12, cy - s * 0.3, fill="#121212", outline="")
+    c.create_rectangle(cx - s * 0.32, cy - s * 0.2, cx + s * 0.32, cy + s * 0.5, fill=accent, outline="")
+
+
+# --------------------------------------------------------------------------
+# Rounded panels
+# --------------------------------------------------------------------------
+
+class Rounded(tk.Frame):
+    """A frame with rounded corners: four small corner pieces painted in the
+    parent's colour sit on top of the frame's square corners."""
+
+    def __init__(self, parent, fill: str, radius: int = 8, outer: Optional[str] = None, **kw):
+        super().__init__(parent, bg=fill, **kw)
+        self.fill = fill
+        self.outer = outer or parent.cget("bg")
+        self.radius = radius
+        self.masks: list[tk.Canvas] = []
+        px_, py_ = int(kw.get("padx", 0) or 0), int(kw.get("pady", 0) or 0)
+        for corner, (rx, ry, anchor) in {"nw": (0, 0, "nw"), "ne": (1, 0, "ne"),
+                                         "sw": (0, 1, "sw"), "se": (1, 1, "se")}.items():
+            m = tk.Canvas(self, width=radius, height=radius, bg=self.outer, highlightthickness=0, bd=0)
+            m.corner = corner
+            # place() measures from inside the frame's padding, so step back out of it.
+            m.place(relx=rx, rely=ry, anchor=anchor, x=px_ if rx else -px_, y=py_ if ry else -py_)
+            self.masks.append(m)
+        self._paint_masks()
+        self.bind("<Configure>", lambda e: self._raise_masks(), add="+")
+        self.bind("<Map>", lambda e: self._raise_masks(), add="+")
+
+    def _paint_masks(self) -> None:
+        r = self.radius
+        for m in self.masks:
+            fill = getattr(m, "fill", None) or self.fill
+            img = round_image(r * 2, r * 2, r, fill, self.outer)
+            m.delete("all")
+            m.configure(bg=self.outer)
+            ox = 0 if m.corner[1] == "w" else -r
+            oy = 0 if m.corner[0] == "n" else -r
+            if img is not None:
+                m.create_image(ox, oy, image=img, anchor="nw")
+            else:
+                m.create_oval(ox, oy, ox + 2 * r, oy + 2 * r, fill=fill, outline=fill)
+
+    def set_corner_fill(self, color: Optional[str], corners: Sequence[str] = ("nw", "ne")) -> None:
+        """Paint some corners in another colour (e.g. a header gradient's top)."""
+        for m in self.masks:
+            if m.corner in corners:
+                m.fill = color
+        self._paint_masks()
+
+    def _raise_masks(self) -> None:
+        for m in self.masks:
+            try:
+                self.tk.call("raise", m._w)
+            except tk.TclError:
+                pass
+
+    def set_fill(self, fill: str) -> None:
+        old = self.fill
+        if fill == old:
+            return
+        self.fill = fill
+
+        def recolor(w):
+            for child in w.winfo_children():
+                if child in self.masks:
+                    continue
+                try:
+                    if child.cget("bg") == old:
+                        child.configure(bg=fill)
+                        if isinstance(child, PillButton) or isinstance(child, Toggle):
+                            child.redraw()
+                except tk.TclError:
+                    pass
+                if not isinstance(child, Rounded):
+                    recolor(child)
+
+        self.configure(bg=fill)
+        recolor(self)
+        self._paint_masks()
+
+
+# --------------------------------------------------------------------------
+# Buttons
+# --------------------------------------------------------------------------
+
+STYLES = {
+    "primary": dict(fill=T.accent, hover=T.accent_hover, fg=T.accent_text, font="bold"),
+    "secondary": dict(fill=T.raised, hover=T.raised_hover, fg=T.text, font="bold"),
+    "outline": dict(fill=None, hover=None, fg=T.text, outline=T.faint, outline_hover=T.text, font="bold"),
+    "ghost": dict(fill=None, hover=T.raised, fg=T.muted, fg_hover=T.text, font="bold"),
+    "nav": dict(fill=None, hover=T.surface2, fg=T.muted, fg_hover=T.text, font="bold", radius=6, align="w"),
+    "danger": dict(fill=T.danger, hover=T.danger_hover, fg="#000000", font="bold"),
+    "chip": dict(fill=T.raised, hover=T.raised_hover, fg=T.text, font="small_bold"),
+    "chip_on": dict(fill=T.text, hover="#e6e6e6", fg="#000000", font="small_bold"),
+    "icon": dict(fill=None, hover=T.raised, fg=T.muted, fg_hover=T.text, circle=True),
+    "play": dict(fill=T.accent, hover=T.accent_hover, fg="#000000", circle=True),
+}
+SIZES = {"sm": 30, "md": 36, "lg": 44, "xl": 56}
+
+
+class PillButton(tk.Canvas):
+    """Rounded button. kind: primary, secondary, outline, ghost, nav, danger,
+    chip, chip_on, icon, play.  Works like a ttk.Button for .state() and
+    .configure(text=, command=)."""
+
+    def __init__(self, parent, text: str = "", command: Optional[Callable] = None, kind: str = "secondary",
+                 size: str = "md", icon: Optional[Callable] = None, width: Optional[int] = None,
+                 bg: Optional[str] = None, tooltip_text: str = ""):
+        self.style_ = dict(STYLES[kind])
+        self.kind = kind
+        self.h = px(SIZES[size])
+        self.bgc = bg or parent.cget("bg")
+        self._text, self._command, self.icon = text, command, icon
+        self._disabled = self._hover = self._pressed = False
+        self._fixed_width = width
+        super().__init__(parent, height=self.h, width=self._natural_width(), bg=self.bgc,
+                         highlightthickness=0, bd=0, cursor="hand2", takefocus=1)
+        self.bind("<Enter>", lambda e: self._set(hover=True))
+        self.bind("<Leave>", lambda e: self._set(hover=False, pressed=False))
+        self.bind("<ButtonPress-1>", lambda e: self._set(pressed=True))
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Configure>", lambda e: self.redraw())
+        self.bind("<Return>", lambda e: self.invoke())
+        self.bind("<space>", lambda e: self.invoke())
+        self.redraw()
+
+    # sizing / drawing
+    def _font(self):
+        return F.get(self.style_.get("font", "bold"))
+
+    def _natural_width(self) -> int:
+        if self._fixed_width:
+            return self._fixed_width
+        if self.style_.get("circle"):
+            return self.h
+        f = self._font()
+        tw = f.measure(self._text) if (f and self._text) else 0
+        iw = int(self.h * 0.42) + (px(8) if self._text else 0) if self.icon else 0
+        return tw + iw + int(self.h * (0.9 if self._text else 1.0))
+
+    def redraw(self) -> None:
+        try:
+            self.delete("all")
+            tk.Canvas.configure(self, bg=self.bgc)
+        except tk.TclError:
+            return
+        st, w, h = self.style_, max(self.winfo_width(), self._natural_width()), self.h
+        if self.winfo_width() > 1:
+            w = self.winfo_width()
+        fill = st.get("hover") if (self._hover and st.get("hover")) else st.get("fill")
+        fg = st.get("fg_hover", st["fg"]) if self._hover else st["fg"]
+        outline = st.get("outline_hover") if (self._hover and st.get("outline_hover")) else st.get("outline")
+        if self._disabled:
+            fill = blend(fill, self.bgc, 0.55) if fill else None
+            fg = blend(fg, self.bgc, 0.55) if fill else T.faint
+            outline = blend(outline, self.bgc, 0.5) if outline else None
+        if self._pressed and fill:
+            fill = blend(fill, "#000000", 0.12)
+        if st.get("circle"):
+            if fill:
+                draw_circle(self, w / 2, h / 2, h, fill, self.bgc)
+        else:
+            r = st.get("radius", h // 2)
+            r = px(r) if "radius" in st else r
+            if fill:
+                draw_round(self, 0, 0, w, h, r, fill, self.bgc)
+            elif outline:
+                draw_round(self, 0, 0, w, h, r, self.bgc, self.bgc, outline, max(1, px(1)))
+        f = self._font()
+        isz = int(h * (0.42 if not st.get("circle") else (0.4 if self.kind == "play" else 0.45)))
+        align = st.get("align", "center")
+        tw = f.measure(self._text) if (f and self._text) else 0
+        gap = px(8) if (self.icon and self._text) else 0
+        total = (isz if self.icon else 0) + gap + tw
+        x = px(14) if align == "w" else (w - total) / 2
+        if self.icon:
+            self.icon(self, x + isz / 2, h / 2, isz, fg)
+            x += isz + gap
+        if self._text:
+            self.create_text(x, h / 2, text=self._text, fill=fg, font=f, anchor="w")
+
+    def _set(self, hover=None, pressed=None) -> None:
+        if hover is not None:
+            self._hover = hover and not self._disabled
+        if pressed is not None:
+            self._pressed = pressed and not self._disabled
+        self.redraw()
+
+    def _release(self, event) -> None:
+        inside = 0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height()
+        self._set(pressed=False)
+        if inside:
+            self.invoke()
+
+    def invoke(self) -> None:
+        if not self._disabled and self._command:
+            self._command()
+
+    # ttk-like API
+    def state(self, spec: Optional[Sequence[str]] = None):
+        if spec is not None:
+            for item in spec:
+                if item == "disabled":
+                    self._disabled = True
+                elif item == "!disabled":
+                    self._disabled = False
+            self._hover = self._hover and not self._disabled
+            tk.Canvas.configure(self, cursor="" if self._disabled else "hand2")
+            self.redraw()
+        return ("disabled",) if self._disabled else ()
+
+    def configure(self, cnf=None, **kw):
+        resize = False
+        if "text" in kw:
+            self._text = kw.pop("text")
+            resize = True
+        if "command" in kw:
+            self._command = kw.pop("command")
+        if "kind" in kw:
+            self.kind = kw.pop("kind")
+            self.style_ = dict(STYLES[self.kind])
+            resize = True
+        if "bg" in kw and not cnf:
+            self.bgc = kw["bg"]
+        result = tk.Canvas.configure(self, cnf, **kw) if (cnf or kw) else None
+        if resize and not self._fixed_width:
+            tk.Canvas.configure(self, width=self._natural_width())
+        if resize or "bg" in kw:
+            self.redraw()
+        return result
+
+    config = configure
+
+
+# --------------------------------------------------------------------------
+# Toggle switch, radio buttons
+# --------------------------------------------------------------------------
+
+class Toggle(tk.Frame):
+    """A switch with a label; replaces a checkbox. Bound to a BooleanVar."""
+
+    def __init__(self, parent, text: str, variable: tk.BooleanVar, command: Optional[Callable] = None,
+                 sub: str = "", bg: Optional[str] = None):
+        bg = bg or parent.cget("bg")
+        super().__init__(parent, bg=bg, cursor="hand2")
+        self.var, self.command, self._disabled = variable, command, False
+        self.w, self.h = px(40), px(22)
+        self.sw = tk.Canvas(self, width=self.w, height=self.h, bg=bg, highlightthickness=0, bd=0)
+        self.sw.grid(row=0, column=0, rowspan=2 if sub else 1, sticky="n", pady=(px(1), 0))
+        self.label = tk.Label(self, text=text, bg=bg, fg=T.text, font=F.get("body"), anchor="w", justify="left")
+        self.label.grid(row=0, column=1, sticky="w", padx=(px(12), 0))
+        self.sub = None
+        if sub:
+            self.sub = tk.Label(self, text=sub, bg=bg, fg=T.faint, font=F.get("small"), anchor="w", justify="left")
+            self.sub.grid(row=1, column=1, sticky="w", padx=(px(12), 0))
+        for w in (self, self.sw, self.label) + ((self.sub,) if self.sub else ()):
+            w.bind("<Button-1>", lambda e: self.toggle())
+        self.var.trace_add("write", lambda *a: self.redraw())
+        self.bind("<Configure>", lambda e: self.redraw())
+        self.redraw()
+
+    def toggle(self) -> None:
+        if self._disabled:
+            return
+        self.var.set(not self.var.get())
+        if self.command:
+            self.command()
+
+    def redraw(self) -> None:
+        try:
+            bg = self.cget("bg")
+            self.sw.configure(bg=bg)
+            for w in (self.label, self.sub):
+                if w:
+                    w.configure(bg=bg)
+            self.sw.delete("all")
+        except tk.TclError:
+            return
+        on = bool(self.var.get())
+        track = T.accent if on else "#535353"
+        knob = "#ffffff"
+        if self._disabled:
+            track, knob = blend(track, bg, 0.55), blend(knob, bg, 0.5)
+        draw_round(self.sw, 0, 0, self.w, self.h, self.h // 2, track, bg)
+        d = self.h - px(6)
+        cx = self.w - px(3) - d / 2 if on else px(3) + d / 2
+        draw_circle(self.sw, cx, self.h / 2, d, knob, track)
+        self.label.configure(fg=T.faint if self._disabled else T.text)
+
+    def state(self, spec: Optional[Sequence[str]] = None):
+        if spec is not None:
+            for item in spec:
+                if item == "disabled":
+                    self._disabled = True
+                elif item == "!disabled":
+                    self._disabled = False
+            self.redraw()
+        return ("disabled",) if self._disabled else ()
+
+    def configure(self, cnf=None, **kw):
+        if "text" in kw:
+            self.label.configure(text=kw.pop("text"))
+        return super().configure(cnf, **kw) if (cnf or kw) else None
+
+    config = configure
+
+
+class RadioGroup(tk.Frame):
+    """Vertical list of choices with round markers. Bound to a StringVar."""
+
+    def __init__(self, parent, variable: tk.StringVar, options: Sequence[tuple[str, str]],
+                 bg: Optional[str] = None):
+        bg = bg or parent.cget("bg")
+        super().__init__(parent, bg=bg)
+        self.var, self.rows = variable, []
+        d = px(18)
+        for value, text in options:
+            row = tk.Frame(self, bg=bg, cursor="hand2")
+            row.pack(anchor="w", pady=px(3))
+            c = tk.Canvas(row, width=d, height=d, bg=bg, highlightthickness=0, bd=0)
+            c.pack(side="left")
+            lbl = tk.Label(row, text=text, bg=bg, fg=T.text, font=F.get("body"))
+            lbl.pack(side="left", padx=(px(10), 0))
+            for w in (row, c, lbl):
+                w.bind("<Button-1>", lambda e, v=value: self.var.set(v))
+            self.rows.append((value, c))
+        self.var.trace_add("write", lambda *a: self.redraw())
+        self.redraw()
+
+    def redraw(self) -> None:
+        bg, d = self.cget("bg"), px(18)
+        for value, c in self.rows:
+            c.delete("all")
+            if self.var.get() == value:
+                draw_circle(c, d / 2, d / 2, d, T.accent, bg, dot="#000000", dot_d=px(7))
+            else:
+                draw_circle(c, d / 2, d / 2, d, bg, bg, ring=T.faint, ring_w=max(1, px(2)))
+
+
+# --------------------------------------------------------------------------
+# Popup menu and dropdown
+# --------------------------------------------------------------------------
+
+def popup_menu(anchor: tk.Misc, items: Sequence, x: Optional[int] = None, y: Optional[int] = None,
+               min_width: int = 0) -> tk.Toplevel:
+    """A dark menu. items: dicts with label, command, [enabled, checked, danger], or "-"."""
+    root = anchor.winfo_toplevel()
+    prev_grab = root.grab_current()
+    top = tk.Toplevel(root)
+    top.withdraw()
+    top.overrideredirect(True)
+    top.configure(bg=T.menu, highlightthickness=1, highlightbackground="#3a3a3a")
+    body = tk.Frame(top, bg=T.menu, padx=px(4), pady=px(4))
+    body.pack(fill="both", expand=True)
+    closed = {"done": False}
+
+    def close(callback=None):
+        if closed["done"]:
+            return
+        closed["done"] = True
+        try:
+            top.grab_release()
+            top.destroy()
+        except tk.TclError:
+            pass
+        if prev_grab is not None:
+            try:
+                prev_grab.grab_set()
+            except tk.TclError:
+                pass
+        if callback:
+            root.after(10, callback)
+
+    for item in items:
+        if item == "-":
+            tk.Frame(body, bg="#3a3a3a", height=1).pack(fill="x", pady=px(4), padx=px(8))
+            continue
+        enabled = item.get("enabled", True)
+        row = tk.Frame(body, bg=T.menu, cursor="hand2" if enabled else "")
+        row.pack(fill="x")
+        check = tk.Label(row, text="✓" if item.get("checked") else "", width=2, bg=T.menu,
+                         fg=T.accent, font=F.get("bold"))
+        check.pack(side="left", padx=(px(6), 0))
+        fg = T.faint if not enabled else (T.danger if item.get("danger") else T.text)
+        lbl = tk.Label(row, text=item["label"], bg=T.menu, fg=fg, font=F.get("body"), anchor="w",
+                       padx=px(4), pady=px(8))
+        lbl.pack(side="left", fill="x", expand=True, padx=(0, px(18)))
+        if enabled:
+            def enter(e, r=row):
+                for w in (r,) + tuple(r.winfo_children()):
+                    w.configure(bg=T.menu_hover)
+
+            def leave(e, r=row):
+                for w in (r,) + tuple(r.winfo_children()):
+                    w.configure(bg=T.menu)
+
+            for w in (row, check, lbl):
+                w.bind("<Enter>", enter)
+                w.bind("<Leave>", leave)
+                w.bind("<ButtonRelease-1>", lambda e, cb=item.get("command"): close(cb))
+
+    top.update_idletasks()
+    w = max(top.winfo_reqwidth(), min_width)
+    h = top.winfo_reqheight()
+    if x is None:
+        x = anchor.winfo_rootx()
+        y = anchor.winfo_rooty() + anchor.winfo_height() + px(4)
+    sw, sh = top.winfo_screenwidth(), top.winfo_screenheight()
+    x = max(0, min(x, sw - w - 4))
+    if y + h > sh - 40:
+        y = max(0, (anchor.winfo_rooty() - h - px(4)) if anchor is not root else sh - h - 40)
+    top.geometry(f"{w}x{h}+{x}+{y}")
+    top.deiconify()
+    top.lift()
+
+    def outside(event):
+        tx, ty = top.winfo_rootx(), top.winfo_rooty()
+        if not (tx <= event.x_root <= tx + top.winfo_width() and ty <= event.y_root <= ty + top.winfo_height()):
+            close()
+
+    top.bind("<ButtonPress>", outside, add="+")
+    top.bind("<Escape>", lambda e: close())
+    try:
+        top.wait_visibility()
+        top.grab_set()
+        top.focus_set()
+    except tk.TclError:
+        pass
+    return top
+
+
+class Dropdown(tk.Canvas):
+    """A select box that opens a dark popup list. Bound to a StringVar."""
+
+    def __init__(self, parent, variable: tk.StringVar, values: Sequence[str], width: int = 160,
+                 command: Optional[Callable] = None, bg: Optional[str] = None):
+        self.bgc = bg or parent.cget("bg")
+        self.var, self.values, self.command = variable, list(values), command
+        self.h, self.wd = px(36), px(width)
+        self._disabled = self._hover = False
+        super().__init__(parent, width=self.wd, height=self.h, bg=self.bgc, highlightthickness=0, bd=0,
+                         cursor="hand2", takefocus=1)
+        self.bind("<Enter>", lambda e: self._set_hover(True))
+        self.bind("<Leave>", lambda e: self._set_hover(False))
+        self.bind("<ButtonRelease-1>", lambda e: self.open())
+        self.bind("<space>", lambda e: self.open())
+        self.var.trace_add("write", lambda *a: self.redraw())
+        self.redraw()
+
+    def _set_hover(self, on: bool) -> None:
+        self._hover = on and not self._disabled
+        self.redraw()
+
+    def redraw(self) -> None:
+        try:
+            self.delete("all")
+        except tk.TclError:
+            return
+        fill = T.raised_hover if self._hover else T.raised
+        fg = T.text
+        if self._disabled:
+            fill, fg = blend(T.raised, self.bgc, 0.4), T.faint
+        draw_round(self, 0, 0, self.wd, self.h, px(6), fill, self.bgc)
+        self.create_text(px(12), self.h / 2, text=self.var.get(), fill=fg, font=F.get("body"), anchor="w")
+        icon_chevron(self, self.wd - px(16), self.h / 2, px(12), T.muted if not self._disabled else T.faint)
+
+    def open(self) -> None:
+        if self._disabled:
+            return
+        current = self.var.get()
+
+        def choose(v):
+            self.var.set(v)
+            if self.command:
+                self.command()
+
+        popup_menu(self, [{"label": v, "command": (lambda v=v: choose(v)), "checked": v == current}
+                          for v in self.values], min_width=self.wd)
+
+    def state(self, spec: Optional[Sequence[str]] = None):
+        if spec is not None:
+            for item in spec:
+                if item == "disabled":
+                    self._disabled = True
+                elif item == "!disabled":
+                    self._disabled = False
+            self.redraw()
+        return ("disabled",) if self._disabled else ()
+
+
+# --------------------------------------------------------------------------
+# Inputs, tabs, progress, status dot
+# --------------------------------------------------------------------------
+
+class InputBox(Rounded):
+    """Rounded text field, optionally with a search icon and placeholder."""
+
+    def __init__(self, parent, textvariable: Optional[tk.StringVar] = None, show: str = "",
+                 placeholder: str = "", icon: Optional[Callable] = None, width: int = 30,
+                 fill: str = T.raised, radius: Optional[int] = None):
+        super().__init__(parent, fill=fill, radius=radius if radius is not None else px(6))
+        self.var = textvariable or tk.StringVar()
+        self.placeholder = placeholder
+        if icon:
+            c = tk.Canvas(self, width=px(30), height=px(34), bg=fill, highlightthickness=0, bd=0)
+            c.pack(side="left", padx=(px(6), 0))
+            icon(c, px(16), px(17), px(14), T.muted)
+        self.entry = tk.Entry(self, textvariable=self.var, show=show, bg=fill, fg=T.text, relief="flat",
+                              insertbackground=T.text, highlightthickness=0, bd=0, font=F.get("body"),
+                              width=width, selectbackground="#3e6e4e", selectforeground=T.text)
+        self.entry.pack(side="left", fill="x", expand=True, padx=(px(4) if icon else px(12), px(12)), pady=px(8))
+        if placeholder:
+            self.entry.bind("<FocusIn>", lambda e: self._ph(False), add="+")
+            self.entry.bind("<FocusOut>", lambda e: self._ph(True), add="+")
+            self._ph(True)
+        self.entry.bind("<FocusIn>", lambda e: self.set_fill(T.raised_hover), add="+")
+        self.entry.bind("<FocusOut>", lambda e: self.set_fill(T.raised), add="+")
+
+    def _ph(self, show: bool) -> None:
+        # The flag is set before the text changes so variable traces see value() == "".
+        if show and not self.var.get():
+            self.showing_ph = True
+            self.entry.insert(0, self.placeholder)
+            self.entry.configure(fg=T.faint)
+        elif not show and getattr(self, "showing_ph", False):
+            self.entry.delete(0, "end")
+            self.entry.configure(fg=T.text)
+            self.showing_ph = False
+
+    def value(self) -> str:
+        return "" if getattr(self, "showing_ph", False) else self.var.get()
+
+    def focus_set(self):
+        self.entry.focus_set()
+
+    def select_range(self, a, b):
+        self.entry.select_range(a, b)
+
+    def bind_key(self, seq, fn):
+        self.entry.bind(seq, fn, add="+")
+
+
+class Tabs(tk.Frame):
+    """Chip-style tabs (like Spotify's filter chips) switching between pages."""
+
+    def __init__(self, parent, names: Sequence[str], bg: Optional[str] = None):
+        bg = bg or parent.cget("bg")
+        super().__init__(parent, bg=bg)
+        bar = tk.Frame(self, bg=bg)
+        bar.pack(fill="x", pady=(0, px(12)))
+        self.pages, self.chips = [], []
+        for i, name in enumerate(names):
+            chip = PillButton(bar, name, lambda i=i: self.select(i), kind="chip", size="sm", bg=bg)
+            chip.pack(side="left", padx=(0, px(8)))
+            self.chips.append(chip)
+            page = tk.Frame(self, bg=bg)
+            self.pages.append(page)
+        self.select(0)
+
+    def select(self, index: int) -> None:
+        for i, (chip, page) in enumerate(zip(self.chips, self.pages)):
+            chip.configure(kind="chip_on" if i == index else "chip")
+            if i == index:
+                page.pack(fill="both", expand=True)
+            else:
+                page.pack_forget()
+
+
+class ProgressLine(tk.Canvas):
+    """Slim progress bar with rounded ends (like a playback bar)."""
+
+    def __init__(self, parent, bg: Optional[str] = None, height: int = 4):
+        self.bgc = bg or parent.cget("bg")
+        self.th = px(height)
+        super().__init__(parent, height=self.th + px(6), bg=self.bgc, highlightthickness=0, bd=0)
+        self.value, self.anim, self.pos = 0.0, None, 0
+        self.bind("<Configure>", lambda e: self.redraw())
+
+    def configure(self, cnf=None, **kw):
+        mode, value = kw.pop("mode", None), kw.pop("value", None)
+        if mode == "determinate":
+            self.stop()
+        if value is not None:
+            self.value = float(value)
+            self.redraw()
+        return super().configure(cnf, **kw) if (cnf or kw) else None
+
+    config = configure
+
+    def _line(self, x0, x1, color):
+        y = self.winfo_height() / 2
+        self.create_line(x0, y, max(x0 + 0.1, x1), y, fill=color, width=self.th, capstyle="round")
+
+    def redraw(self):
+        self.delete("all")
+        w = self.winfo_width()
+        pad = self.th
+        self._line(pad, w - pad, "#4d4d4d")
+        if self.anim is None and self.value > 0:
+            self._line(pad, pad + (w - 2 * pad) * min(100.0, self.value) / 100, T.accent)
+
+    def start(self, _interval=None):
+        if self.anim is None:
+            self._tick()
+
+    def _tick(self):
+        w = max(self.winfo_width(), 1)
+        seg = w // 5
+        self.pos = (self.pos + max(4, w // 90)) % (w + seg)
+        self.delete("all")
+        self._line(self.th, w - self.th, "#4d4d4d")
+        self._line(max(self.th, self.pos - seg), min(w - self.th, self.pos), T.accent)
+        self.anim = self.after(16, self._tick)
+
+    def stop(self):
+        if self.anim is not None:
+            self.after_cancel(self.anim)
+            self.anim = None
+        self.redraw()
+
+
+class Dot(tk.Canvas):
+    """A coloured status dot."""
+
+    def __init__(self, parent, bg: str, size: int = 9):
+        self.d = px(size)
+        self.bgc, self.color = bg, T.faint
+        super().__init__(parent, width=self.d, height=self.d, bg=bg, highlightthickness=0, bd=0)
+        self.redraw()
+
+    def redraw(self):
+        self.delete("all")
+        draw_circle(self, self.d / 2, self.d / 2, self.d, self.color, self.bgc)
+
+    def configure(self, cnf=None, **kw):
+        if "fg" in kw:
+            self.color = kw.pop("fg")
+            self.redraw()
+        if "bg" in kw:
+            self.bgc = kw["bg"]
+        result = super().configure(cnf, **kw) if (cnf or kw) else None
+        if "bg" in kw:
+            self.redraw()
+        return result
+
+    config = configure

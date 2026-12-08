@@ -1,14 +1,15 @@
 
 SYNC A DRIVE
 ------------
-  1. Plug in the drive. It appears in the list on the left within a few
-     seconds (or use "Choose folder..." for any folder).
+  1. Plug in the drive. It appears under "Your drives" on the left within
+     a few seconds (or click + next to "Your drives" to use any folder).
   2. The first time, pick a music folder and format (MP3 works everywhere).
-  3. Click "+ Add playlist" and paste a Spotify playlist link
+  3. Click "Add playlist" and paste a Spotify playlist link
      (in Spotify: ... -> Share -> Copy link to playlist).
      The playlist's name and cover are filled in for you.
-  4. Click "Sync now". Progress shows at the bottom; "Stop" is safe and
-     the next sync picks up where it left off.
+  4. Click the big green sync button. Progress shows in the bar at the
+     bottom; the same button becomes Stop, which is safe: the next sync
+     picks up where it left off.
   5. When it says "Synced", eject the drive safely.
 
 AUTOMATIC SYNC
@@ -16,14 +17,15 @@ AUTOMATIC SYNC
 While the app is open and the drive is connected, it syncs by itself
 every 5 minutes. The time of the last sync is saved in the drive's
 .music_drive_sync.json ("last_synced"), so the countdown carries on from
-the last sync even on another computer. Click the countdown box (or
+the last sync even on another computer. Click the "Next sync in ..." button (or
 Drive settings -> Auto-sync) to change it: 5, 10, 15 or 30 minutes,
 1, 3 or 6 hours, once a day, or off.
 Automatic syncs never ask questions: songs removed on Spotify are only
 deleted then if the drive is set to "Delete them automatically".
 
 Search the playlist list (Ctrl+F) and click a column title to sort.
-Right-click a playlist (or use "More") to sync just that one, open its
+"Show activity" (bottom right) opens a log of everything a sync did.
+Right-click a playlist (or select it and click "...") to sync just that one, open its
 folder, open it in Spotify, rename or remove it.
 
 
@@ -64,7 +66,8 @@ TROUBLESHOOTING
 * "YT-DLP download error": install Deno and update spotDL in Setup & tools.
   If it continues, lower "songs at a time" or add a cookies file in Settings.
 * Syncs stall on "rate/request limit": add your own Spotify keys in Settings.
-* Drive not listed: click Rescan, or use "Choose folder..." and pick it.
+* Drive not listed: click the rescan arrows next to "Your drives", or
+  click + and pick the drive's folder.
   Some MP3 players only connect as a "device" (MTP). Set the player to
   "USB storage"/"MSC" mode if it has one.
 * Each playlist folder holds .sync.spotdl (sync state) and maybe

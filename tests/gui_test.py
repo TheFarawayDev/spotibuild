@@ -101,7 +101,7 @@ def main() -> int:
                 on_disk = core.DriveConfig.load(drive)
                 check(on_disk.last_synced > state["auto_from"], "auto-sync should update last_synced on the drive")
                 check(on_disk.sync_every == 5, "interval should be saved on the drive")
-                check(app.tile_auto.value.cget("text") not in ("Due now", "—"), "countdown should restart")
+                check(app.auto_chip._text.startswith("Next sync in"), f"countdown should restart, got {app.auto_chip._text}")
                 check(not app.errors, f"window errors: {app.errors}")
                 root.destroy()
                 return
