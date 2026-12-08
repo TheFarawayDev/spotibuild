@@ -61,10 +61,11 @@ from typing import Callable, Iterable, Optional
 
 APP_NAME = "MusicDriveSync"
 APP_AUTHOR = "TheFarawayDev"
-VERSION = "1.3.1"  # the release workflow stamps this from the git tag
+VERSION = "1.4.0"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root)
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
+QUICK_NAME = ".mds_state.json"            # per-playlist: track list of the last complete sync
 PENDING_NAME = ".removed_tracks.json"    # per-playlist removed-but-kept list
 CONFIG_VERSION = 1
 
@@ -389,7 +390,8 @@ class AppSettings:
     cookie_file: str = ""     # optional YouTube Music cookies.txt
     last_root: str = ""
     auto_sync: bool = False   # sync automatically when a set-up drive is plugged in
-    threads: int = 4          # songs downloaded at the same time
+    threads: int = 8          # songs looked up / downloaded at the same time
+    speed_version: int = 0    # settings migrations (1: threads default raised from 4 to 8)
     system_title_bar: bool = False  # Windows: use the standard title bar instead of the app's own
 
     @classmethod
@@ -404,11 +406,15 @@ class AppSettings:
                 setattr(out, name, bool(value))
             elif isinstance(default, int):
                 try:
-                    setattr(out, name, max(1, min(8, int(value))))
+                    setattr(out, name, max(0 if name == "speed_version" else 1, min(16, int(value))))
                 except (TypeError, ValueError):
                     pass
             else:
                 setattr(out, name, str(value))
+        if out.speed_version < 1:  # 4 was the old default; 8 is noticeably faster
+            if out.threads == 4:
+                out.threads = 8
+            out.speed_version = 1
         return out
 
     def save(self) -> None:
@@ -420,7 +426,10 @@ class AppSettings:
             pass
 
     def spotdl_args(self) -> list[str]:
-        args: list[str] = ["--threads", str(self.threads)]
+        # --use-cache-file: song details already looked up on Spotify are reused instead of
+        #   asked for again on every sync (spotDL re-checks every song in the playlist).
+        # --preload: find each song's download link while the others are still being looked up.
+        args: list[str] = ["--threads", str(self.threads), "--use-cache-file", "--preload"]
         if self.client_id.strip() and self.client_secret.strip():
             args += ["--client-id", self.client_id.strip(), "--client-secret", self.client_secret.strip()]
         if self.cookie_file.strip() and Path(self.cookie_file.strip()).is_file():
@@ -1405,6 +1414,8 @@ def build_spotdl_command(tools: Tools, cfg: DriveConfig, playlist: Playlist, fol
         cmd.append("--playlist-numbering")
     if cfg.lyrics:
         cmd += ["--lyrics", "synced", "musixmatch", "genius", "--generate-lrc", "--sync-remove-lrc"]
+    else:
+        cmd += ["--lyrics"]  # no lyrics providers: skips a slow web lookup for every song
     if cfg.skip_explicit:
         cmd.append("--skip-explicit")
     if not delete:
@@ -1501,9 +1512,97 @@ def prune_removed(tools: Tools, cfg: DriveConfig, playlist: Playlist, folder: Pa
     return True
 
 
+# --------------------------------------------------------------------------
+# Quick check: skip spotDL when a playlist hasn't changed
+# --------------------------------------------------------------------------
+
+EMBED_LIMIT = 100  # Spotify's embed page lists at most this many songs
+
+
+def parse_embed_tracks(page: str) -> list[str]:
+    """Track IDs, in playlist order, from a Spotify embed page."""
+    seen, out = set(), []
+    for track_id in re.findall(r"spotify:track:([A-Za-z0-9]{22})", page):
+        if track_id not in seen:
+            seen.add(track_id)
+            out.append(track_id)
+    return out
+
+
+_track_cache: dict[str, tuple[float, Optional[list[str]]]] = {}
+
+
+def prefetch_track_ids(playlists: list[Playlist]) -> None:
+    """Look up all playlists at once (in parallel) before syncing them one by one."""
+    import concurrent.futures
+
+    ids = [pid for pid in (parse_playlist_id(p.url) for p in playlists) if pid]
+    if len(ids) < 2:
+        return
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(ids))) as pool:
+        for pid, result in zip(ids, pool.map(lambda i: fetch_track_ids(i, cached=False), ids)):
+            _track_cache[pid] = (time.monotonic(), result)
+
+
+def fetch_track_ids(playlist_id: str, cached: bool = True) -> Optional[list[str]]:
+    """The playlist's song IDs from the public embed page (one quick request, no login).
+    None when unknown: offline, page changed, or too long to be listed in full."""
+    hit = _track_cache.get(playlist_id) if cached else None
+    if hit and time.monotonic() - hit[0] < 60:
+        return hit[1]
+    data = _http_get(f"https://open.spotify.com/embed/playlist/{playlist_id}", limit=3_000_000, timeout=10)
+    if not data:
+        return None
+    ids = parse_embed_tracks(data.decode("utf-8", "replace"))
+    if not ids or len(ids) >= EMBED_LIMIT:
+        return None
+    return ids
+
+
+def song_fingerprint(cfg: DriveConfig) -> str:
+    """Settings that change which files a sync produces; a change means a full sync."""
+    return "|".join([cfg.audio_format, cfg.bitrate, cfg.template, str(cfg.simple_names),
+                     str(cfg.lyrics), str(cfg.skip_explicit), str(cfg.playlist_album), str(cfg.m3u),
+                     str(cfg.player_order)])
+
+
+def track_ids_of(songs: list[dict]) -> list[str]:
+    out = []
+    for song in songs:
+        m = re.search(r"track/([A-Za-z0-9]{22})", str(song.get("url", "")))
+        if m:
+            out.append(m.group(1))
+    return out
+
+
+def save_quick_state(folder: Path, cfg: DriveConfig, songs: list[dict], complete: bool) -> None:
+    try:
+        write_json_atomic(folder / QUICK_NAME, {"tracks": track_ids_of(songs), "complete": complete,
+                                                "settings": song_fingerprint(cfg), "checked": now_stamp()})
+    except OSError:
+        pass
+
+
+def playlist_unchanged(cfg: DriveConfig, playlist: Playlist, folder: Path) -> Optional[bool]:
+    """True when the playlist on Spotify still matches the last complete sync, so
+    there is nothing to download. None when that can't be told quickly."""
+    state = read_json(folder / QUICK_NAME)
+    if not isinstance(state, dict) or not state.get("complete") or state.get("settings") != song_fingerprint(cfg):
+        return None
+    if not (folder / STATE_NAME).is_file():
+        return None
+    pid = parse_playlist_id(playlist.url)
+    ids = fetch_track_ids(pid) if pid else None
+    if ids is None:
+        return None
+    if ids != state.get("tracks"):
+        return False
+    return count_tracks(folder) >= len(ids)  # songs deleted by hand? then sync properly
+
+
 def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Optional[bool],
                   assume_yes: bool, ui: ConsoleUI = _console,
-                  settings: Optional[AppSettings] = None) -> bool:
+                  settings: Optional[AppSettings] = None, full: bool = False) -> bool:
     folder = cfg.playlist_dir(playlist)
     folder.mkdir(parents=True, exist_ok=True)
     ui.header(f"Syncing: {playlist.name}")
@@ -1513,6 +1612,19 @@ def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Opt
     first_run = not state.is_file()
     before_files = count_tracks(folder)
     old_songs = state_songs(state)
+
+    if prune is None:
+        prune = cfg.removed_songs in ("ask", "delete")
+    if not first_run and not (prune and load_pending(folder)) and not full:
+        started = time.monotonic()
+        if playlist_unchanged(cfg, playlist, folder):
+            playlist.last_synced = now_stamp()
+            cfg.save()
+            ui.ok(f"No changes on Spotify ({len(old_songs)} songs, checked in "
+                  f"{time.monotonic() - started:.1f} s).")
+            if not ui.cancelled:
+                prepare_for_player(cfg, playlist, folder, ui)
+            return True
 
     ui.info("First sync for this playlist; this can take a while." if first_run else "Checking for changes…")
     code = run_spotdl(tools, cfg, playlist, folder, False, ui, settings)  # never deletes
@@ -1535,14 +1647,14 @@ def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Opt
     cfg.save()
     added = count_tracks(folder) - before_files
     ui.ok(f"{len(new_songs)} tracks in playlist, {max(added, 0)} new file(s) on the drive.")
+    # Every song has a file? Then next time an unchanged playlist can be skipped quickly.
+    complete = count_tracks(folder) >= len(new_songs) + len(pending_list)
+    save_quick_state(folder, cfg, new_songs, complete)
 
     if cfg.save_cover and not ui.cancelled:
         if save_playlist_cover(playlist, folder):
             ui.info("Playlist cover saved as folder.jpg.")
 
-    # prune=None means "follow the drive's setting for songs removed on Spotify".
-    if prune is None:
-        prune = cfg.removed_songs in ("ask", "delete")
     if prune and cfg.removed_songs == "delete":
         assume_yes = True
     result = True
@@ -1914,7 +2026,8 @@ def eject_drive(root: Path) -> tuple[bool, str]:
 
 def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: Optional[bool],
               assume_yes: bool, ui: ConsoleUI = _console,
-              settings: Optional[AppSettings] = None) -> bool:
+              settings: Optional[AppSettings] = None, full: bool = False) -> bool:
+    """full=True checks every song with spotDL even when a playlist looks unchanged."""
     if not playlists:
         ui.info("No playlists to sync. Add one first.")
         return True
@@ -1929,12 +2042,14 @@ def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: 
     if cfg.is_player and cfg.audio_format not in PLAYER_FORMATS:
         ui.warn(f"{cfg.audio_format.upper()} files may not play on your MP3 player; MP3 is the safe choice.")
     results: list[tuple[Playlist, bool]] = []
+    if not full:
+        prefetch_track_ids(playlists)
     for index, playlist in enumerate(playlists):
         if ui.cancelled:
             break
         ui.playlist_started(index, len(playlists), playlist)
         try:
-            success = sync_playlist(tools, cfg, playlist, prune, assume_yes, ui, settings)
+            success = sync_playlist(tools, cfg, playlist, prune, assume_yes, ui, settings, full=full)
         except OSError as exc:  # drive unplugged, disk full, permissions…
             ui.err(f"File error while syncing '{playlist.name}': {exc}")
             success = False
@@ -2129,6 +2244,8 @@ def parse_args(argv: Optional[list[str]]) -> argparse.Namespace:
     parser.add_argument("--device", choices=list(DEVICES),
                         help="what the drive is for (mp3player = AGPTEK and similar); applies its settings")
     parser.add_argument("--eject", action="store_true", help="safely eject the drive at the end")
+    parser.add_argument("--full", action="store_true",
+                        help="check every song with spotDL, even in playlists that look unchanged")
     parser.add_argument("--prune", action="store_true", help="with --sync-all: delete tracks removed on Spotify")
     parser.add_argument("--yes", "-y", action="store_true", help="with --prune: delete without asking")
     parser.add_argument("--list-drives", action="store_true", help="show detected drives and exit")
@@ -2219,7 +2336,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             if args.sync_all:
                 ui = ConsoleUI(interactive=False)
                 prune = True if args.prune else None  # None: use the drive's setting
-                success = sync_many(tools, cfg, cfg.playlists, prune, args.yes, ui, settings) and success
+                success = sync_many(tools, cfg, cfg.playlists, prune, args.yes, ui, settings, full=args.full) and success
             if args.watch:
                 return watch(tools, cfg, settings)
             if args.eject:

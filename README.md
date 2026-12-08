@@ -7,6 +7,9 @@ By **TheFarawayDev**.
 - **Drive detection**: removable drives (`D:`–`Z:`, `/media`, `/run/media`, `/mnt`) show up automatically, or pick any folder.
 - **One folder per playlist**, named after the playlist, with the drive's setup saved in `.music_drive_sync.json`.
 - **Incremental sync** via a per-folder `.sync.spotdl` state file: only new songs download.
+- **Fast re-syncs**: an unchanged playlist (up to 100 songs) is confirmed from Spotify's public
+  embed page in one request and spotDL isn't run at all; otherwise spotDL runs with its metadata
+  cache, link preloading, 8 threads and no lyrics lookups unless lyrics are wanted.
 - **Automatic sync** every 5 minutes by default while the app is open. The drive's
   `.music_drive_sync.json` records `last_synced` and `sync_every` (minutes, 0 = off), so the
   schedule follows the drive. `--watch` does the same from the command line.

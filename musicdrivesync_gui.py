@@ -1085,7 +1085,7 @@ class SettingsDialog(Dialog):
         speed = tk.Frame(pc_tab, bg=D_BG)
         speed.pack(fill="x", pady=(px(12), 0))
         self.threads = tk.StringVar(value=str(s.threads))
-        Dropdown(speed, self.threads, [str(n) for n in range(1, 9)], width=70).pack(side="left")
+        Dropdown(speed, self.threads, [str(n) for n in range(1, 17)], width=70).pack(side="left")
         label(speed, "songs download at once (lower it if YouTube blocks you)", fg=T.muted,
               font=F["small"]).pack(side="left", padx=(px(10), 0))
 
@@ -1194,7 +1194,7 @@ class SettingsDialog(Dialog):
         s = self.app.settings
         s.client_id, s.client_secret = self.cid_box.value().strip(), self.secret.get().strip()
         s.cookie_file = self.cookie_box.value().strip()
-        s.auto_sync, s.threads = self.auto_sync.get(), int(self.threads.get() or 4)
+        s.auto_sync, s.threads = self.auto_sync.get(), int(self.threads.get() or 8)
         s.system_title_bar = not self.title_bar.get()
         s.save()
         self.result = True
@@ -1392,7 +1392,15 @@ class GuiUI:
             self._log("↓ " + (m.group(1) if m else line), "ok")
         elif kind == "skipped":
             self.skipped += 1
-        elif kind in ("progress", "found", "ratelimit"):
+        elif kind == "ratelimit":
+            if not getattr(self, "rate_hinted", False):
+                self.rate_hinted = True
+                self._log("! Spotify is limiting requests, so looking up songs is slow. Your own free "
+                          "Spotify keys (Settings → This computer) fix this.", "warn")
+                self.app.post(lambda: Toast(self.app, "Spotify is slowing lookups down",
+                                            "Add your own free Spotify keys in Settings to speed it up.",
+                                            "#7a4a12", seconds=10))
+        elif kind in ("progress", "found"):
             pass
         elif kind == "deleted":
             self._log(line, "warn")
@@ -2501,6 +2509,8 @@ class App:
         busy = self.busy
         return [
             {"label": "Sync this playlist", "command": lambda: self.start_sync([playlist]), "enabled": not busy},
+            {"label": "Check every song again", "command": lambda: self.start_sync([playlist], full=True),
+             "enabled": not busy},
             {"label": "Open folder", "command": self.open_selected},
             {"label": "Open in Spotify", "command": lambda: webbrowser.open(playlist.url)},
             {"label": "Copy Spotify link", "command": lambda: self.copy(playlist.url)},
@@ -2598,7 +2608,8 @@ class App:
         else:
             self.start_sync(None)
 
-    def start_sync(self, playlists: Optional[list[core.Playlist]], automatic: bool = False) -> None:
+    def start_sync(self, playlists: Optional[list[core.Playlist]], automatic: bool = False,
+                   full: bool = False) -> None:
         if self.busy or not self.cfg:
             return
         if not self.tools:
@@ -2627,7 +2638,7 @@ class App:
         self.sync_count = len(targets)
 
         def work():
-            return core.sync_many(tools, cfg, targets, prune, yes, ui, settings)
+            return core.sync_many(tools, cfg, targets, prune, yes, ui, settings, full=full)
 
         self.run_bg(work, self.sync_finished)
 
