@@ -1,14 +1,18 @@
-# Tests MusicDriveSync, builds it for Windows and Linux with PyInstaller,
-# checks the built apps really start, packages MusicDriveSync-Bundle.zip,
-# and publishes it on the Releases page.
+# MusicDriveSync CI: tests, per-platform builds, compatibility checks, releases.
 #
-#   push to main      -> test, build, bundle, and publish a Release for the
-#                        version in playlist_drive_sync.py (VERSION = "x.y.z")
-#                        if that version has no release yet. To ship a new
-#                        release, bump VERSION and push.
-#   push a tag v1.2.3 -> same, released under that tag
-#   pull request      -> test, build, bundle only (zip on the run page)
-#   "Run workflow"    -> same as a push to the chosen branch
+#   pull request / push to main  -> tests on Windows + Linux (cheap)
+#   push to main with a new VERSION in playlist_drive_sync.py
+#   push a tag v1.2.3, or "Run workflow"
+#                                -> also builds every platform, tests the built apps
+#                                   (incl. a simulated Chromebook), and makes zips:
+#        MusicDriveSync-Windows-x64.zip
+#        MusicDriveSync-macOS-AppleSilicon.zip   MusicDriveSync-macOS-Intel.zip
+#        MusicDriveSync-Linux-x64.zip            MusicDriveSync-Linux-arm64.zip
+#        MusicDriveSync-Chromebook.zip           (Intel/AMD + ARM in one)
+#      A new VERSION or a tag publishes them on the Releases page.
+#
+# macOS minutes cost 10x and Windows 2x on private repos, so full builds only run
+# when they're needed.
 
 name: Build release bundle
 
@@ -23,6 +27,40 @@ permissions:
   contents: write   # needed to create tags and GitHub Releases
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="v$(sed -n 's/^VERSION = "\([^"]*\)".*/\1/p' playlist_drive_sync.py)"
+          fi
+          release=false; build=false
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            release=true
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              echo "::notice title=Tests only::$tag is already released. Bump VERSION in playlist_drive_sync.py (or use Run workflow) to build and release all platforms."
+            else
+              release=true
+            fi
+          fi
+          [[ "$release" == true || "$GITHUB_EVENT_NAME" == workflow_dispatch ]] && build=true
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag build=$build release=$release"
+
   test:
     name: Tests (${{ matrix.os }})
     strategy:
@@ -35,177 +73,293 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-
-      - name: Engine tests (sync logic, output parsing, clean-up)
+      - run: python -m pip install pillow
+      - name: Engine tests (sync, settings, clean-up, covers, Chromebook drives)
         run: python tests/test_engine.py
-
-      - name: Command-line tests (add, sync, keep, prune)
+      - name: Command-line tests
         run: python tests/integration_test.py
-
       - name: Window test (Windows)
         if: runner.os == 'Windows'
         run: python tests/gui_test.py
-
       - name: Window test (Linux, virtual display)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q xvfb
           xvfb-run -a python tests/gui_test.py
 
-  build:
-    name: Build (${{ matrix.os }})
-    needs: test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            binary: MusicDriveSync.exe
-            artifact: bin-windows
-          # A Linux binary runs on distros with a glibc at least as new as the
-          # build machine's; use an older runner (e.g. ubuntu-22.04) for wider reach.
-          - os: ubuntu-latest
-            binary: MusicDriveSync
-            artifact: bin-linux
-    runs-on: ${{ matrix.os }}
+  # ---------------------------------------------------------------- Windows
+  windows:
+    name: Build Windows x64
+    needs: [plan, test]
+    if: needs.plan.outputs.build == 'true'
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-
-      - name: Stamp version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Stamp version
         shell: bash
-        run: |
-          sed -i.bak "s/^VERSION = .*/VERSION = \"${GITHUB_REF_NAME#v}\"/" playlist_drive_sync.py
-          grep '^VERSION' playlist_drive_sync.py
-
-      - name: Install build tools
-        run: python -m pip install --upgrade pip -r requirements-build.txt
-
-      # spotDL and FFmpeg are not bundled: the app runs them as separate
-      # programs, and its Setup & tools screen installs them for the user.
-      - name: Build standalone app
-        run: >
-          pyinstaller --onefile --windowed --clean --noconfirm
-          --name MusicDriveSync --icon assets/icon.ico
-          playlist_drive_sync.py
-
+        run: sed -i "s/^VERSION = .*/VERSION = \"${{ needs.plan.outputs.version }}\"/" playlist_drive_sync.py
+      - run: python -m pip install --upgrade pip -r requirements-build.txt
+      - name: Build
+        run: pyinstaller --onefile --windowed --clean --noconfirm --name MusicDriveSync --icon assets/icon.ico --hidden-import PIL._tkinter_finder playlist_drive_sync.py
       - name: Built app passes the command-line tests
-        run: python tests/integration_test.py dist/${{ matrix.binary }}
-
-      - name: Window opens and screenshots (Windows)
-        if: runner.os == 'Windows'
+        run: python tests/integration_test.py dist/MusicDriveSync.exe
+      - name: Window opens (screenshots)
         shell: pwsh
         run: ./tests/screenshot_windows.ps1 dist\MusicDriveSync.exe
-
-      - name: Window opens and screenshots (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -q && sudo apt-get install -y -q xvfb
-          tests/screenshot_linux.sh dist/MusicDriveSync
-
-      - name: Built app finds a real spotDL, FFmpeg and Deno install
+      - name: Built app finds a real spotDL, FFmpeg and Deno
         shell: bash
         run: |
           python -m pip install spotdl
           echo n | spotdl --download-ffmpeg || true
           echo n | spotdl --download-deno || true
-          ./dist/${{ matrix.binary }} --check --no-color
-
-      - name: Upload app
-        uses: actions/upload-artifact@v7
+          ./dist/MusicDriveSync.exe --check --no-color
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg/MusicDriveSync | Out-Null
+          Copy-Item dist/MusicDriveSync.exe pkg/MusicDriveSync/
+          Get-Content packaging/readme/windows.txt, packaging/readme/common.txt | Set-Content pkg/MusicDriveSync/README.txt
+          Compress-Archive -Path pkg/MusicDriveSync -DestinationPath MusicDriveSync-Windows-x64.zip
+      - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact }}
-          path: dist/${{ matrix.binary }}
-          if-no-files-found: error
-
-      - name: Upload screenshots
+          path: MusicDriveSync-Windows-x64.zip
+          archive: false
+      - uses: actions/upload-artifact@v7
         if: always()
-        uses: actions/upload-artifact@v7
         with:
-          name: screenshots-${{ runner.os }}
+          name: screenshots-windows
           path: screenshots/
           if-no-files-found: ignore
-
-      # Informational only. YouTube often blocks downloads from cloud machines
-      # like these runners, so this never fails the build; it leaves a note.
       - name: Live download check (informational)
         shell: bash
         timeout-minutes: 8
         run: |
           mkdir -p live && cd live
           spotdl download "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT" --format mp3 --simple-tui || true
-          if ls *.mp3 >/dev/null 2>&1; then
-            echo "::notice title=Live download (${{ runner.os }})::A real song downloaded and converted on this runner."
-          else
-            echo "::notice title=Live download (${{ runner.os }})::YouTube refused the download from this cloud runner (common for data-center IPs). This doesn't affect the build."
-          fi
+          if ls *.mp3 >/dev/null 2>&1; then echo "::notice title=Live download (Windows)::A real song downloaded on this runner."
+          else echo "::notice title=Live download (Windows)::YouTube refused the download from this cloud runner (common for data-center IPs). Doesn't affect the build."; fi
 
-  bundle:
+  # ---------------------------------------------------------------- macOS
+  macos:
+    name: Build macOS ${{ matrix.label }}
+    needs: [plan, test]
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            label: AppleSilicon
+          - runner: macos-15-intel
+            label: Intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Stamp version
+        run: sed -i '' "s/^VERSION = .*/VERSION = \"${{ needs.plan.outputs.version }}\"/" playlist_drive_sync.py
+      - run: python -m pip install --upgrade pip -r requirements-build.txt
+      - name: Engine tests
+        run: python tests/test_engine.py
+      - name: Build MusicDriveSync.app
+        run: >
+          pyinstaller --onedir --windowed --clean --noconfirm --name MusicDriveSync
+          --icon assets/icon.png --osx-bundle-identifier com.thefarawaydev.musicdrivesync
+          --hidden-import PIL._tkinter_finder playlist_drive_sync.py
+      - name: Built app passes the command-line tests
+        run: python tests/integration_test.py dist/MusicDriveSync.app/Contents/MacOS/MusicDriveSync
+      - name: Window opens (screenshot)
+        run: |
+          mkdir -p screenshots
+          DEMO="$(mktemp -d)"; python tests/make_demo_drive.py "$DEMO"
+          export MUSICDRIVESYNC_SPOTDL="[\"$(which python)\",\"$PWD/tests/fake_spotdl.py\"]" MUSICDRIVESYNC_FFMPEG="$(which python)"
+          dist/MusicDriveSync.app/Contents/MacOS/MusicDriveSync --path "$DEMO" --smoke-test 10 &
+          PID=$!; sleep 7
+          screencapture -x screenshots/macos-${{ matrix.label }}.png || echo "screencapture unavailable"
+          wait $PID
+      - name: Built app finds a real spotDL, FFmpeg and Deno
+        run: |
+          python -m pip install spotdl
+          echo n | spotdl --download-ffmpeg || true
+          echo n | spotdl --download-deno || true
+          dist/MusicDriveSync.app/Contents/MacOS/MusicDriveSync --check --no-color
+      - name: Zip (ditto keeps the app's signature and links intact)
+        run: |
+          mkdir -p pkg/MusicDriveSync
+          ditto dist/MusicDriveSync.app pkg/MusicDriveSync/MusicDriveSync.app
+          cat packaging/readme/macos.txt packaging/readme/common.txt > pkg/MusicDriveSync/README.txt
+          ditto -c -k --keepParent pkg/MusicDriveSync MusicDriveSync-macOS-${{ matrix.label }}.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          path: MusicDriveSync-macOS-${{ matrix.label }}.zip
+          archive: false
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-macos-${{ matrix.label }}
+          path: screenshots/
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------- Linux
+  # Built inside Debian 11 so the binary runs on any distro with glibc 2.31+
+  # (Debian 11+, Ubuntu 20.04+, Chromebooks' Debian 11/12/13 containers).
+  linux:
+    name: Build Linux ${{ matrix.arch }}
+    needs: [plan, test]
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    container: python:3.12-bullseye
+    steps:
+      - uses: actions/checkout@v7
+      - name: Stamp version
+        run: sed -i "s/^VERSION = .*/VERSION = \"${{ needs.plan.outputs.version }}\"/" playlist_drive_sync.py
+      - run: |
+          apt-get update -q && apt-get install -y -q xvfb
+          python -m pip install --upgrade pip -r requirements-build.txt
+      - name: Build
+        run: pyinstaller --onefile --windowed --clean --noconfirm --name MusicDriveSync --hidden-import PIL._tkinter_finder playlist_drive_sync.py
+      - name: Built app passes the command-line tests
+        run: python tests/integration_test.py dist/MusicDriveSync
+      - name: Window opens (screenshots)
+        run: SCREENSHOT_PYTHON=python SCREENSHOT_DIR=screenshots/linux-${{ matrix.arch }} tests/screenshot_linux.sh dist/MusicDriveSync
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-linux-${{ matrix.arch }}
+          path: dist/MusicDriveSync
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-linux-${{ matrix.arch }}
+          path: screenshots/
+          if-no-files-found: ignore
+
+  # The built Linux app on clean installs of common distros. The Debian 12 runs
+  # mirror a Chromebook's Linux environment: the installer sets up spotDL,
+  # FFmpeg and Deno, the app must find them, and its window must open.
+  linux-compat:
+    name: ${{ matrix.name }}
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Chromebook (Debian 12, Intel/AMD)", image: "debian:12", runner: ubuntu-latest, arch: x64, chromebook: true }
+          - { name: "Chromebook (Debian 12, ARM)", image: "debian:12", runner: ubuntu-24.04-arm, arch: arm64, chromebook: true }
+          - { name: "Chromebook (Debian 13)", image: "debian:13", runner: ubuntu-latest, arch: x64, chromebook: true }
+          - { name: "Debian 11", image: "debian:11", runner: ubuntu-latest, arch: x64 }
+          - { name: "Ubuntu 22.04", image: "ubuntu:22.04", runner: ubuntu-latest, arch: x64 }
+          - { name: "Ubuntu 24.04", image: "ubuntu:24.04", runner: ubuntu-latest, arch: x64 }
+          - { name: "Fedora", image: "fedora:latest", runner: ubuntu-latest, arch: x64 }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install Python for the test harness
+        run: |
+          if command -v apt-get >/dev/null; then apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3 file
+          else dnf install -y -q python3 file; fi
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: bin-linux-${{ matrix.arch }}
+          path: dist
+      - run: chmod +x dist/MusicDriveSync && dist/MusicDriveSync --version
+      - name: Built app passes the command-line tests
+        run: python3 tests/integration_test.py dist/MusicDriveSync
+      - name: Installer sets up the app and helper tools
+        if: matrix.chromebook
+        run: |
+          mkdir -p pkg && cp dist/MusicDriveSync packaging/linux/install.sh pkg/ && cp assets/icon.png pkg/musicdrivesync.png
+          echo y | bash pkg/install.sh
+          test -x "$HOME/.local/bin/MusicDriveSync"
+          test -f "$HOME/.local/share/applications/musicdrivesync.desktop"
+          "$HOME/.local/bin/MusicDriveSync" --check --no-color
+      - name: Window opens on a minimal system (screenshots)
+        if: matrix.chromebook
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q xvfb python3-pil
+          SCREENSHOT_PYTHON=python3 SCREENSHOT_DIR=screenshots/chromebook-${{ matrix.arch }} tests/screenshot_linux.sh dist/MusicDriveSync
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.chromebook
+        with:
+          name: screenshots-${{ matrix.image == 'debian:13' && 'chromebook-trixie' || format('chromebook-{0}', matrix.arch) }}
+          path: screenshots/
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------- Package
+  package:
     name: Package and release
-    needs: build
+    needs: [plan, windows, macos, linux, linux-compat]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-
-      - name: Download apps
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
-          pattern: bin-*
+          pattern: bin-linux-*
           path: artifacts
-
-      - name: Assemble bundle
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: MusicDriveSync-*.zip
+          path: out
+          merge-multiple: true
+      - name: Make Linux and Chromebook zips
         run: |
           set -euo pipefail
-          B=bundle/MusicDriveSync
-          mkdir -p "$B/Windows" "$B/Linux"
-          cp artifacts/bin-windows/MusicDriveSync.exe "$B/Windows/"
-          cp artifacts/bin-linux/MusicDriveSync "$B/Linux/"
-          cp packaging/linux/install.sh "$B/Linux/"
-          cp assets/icon.png "$B/Linux/musicdrivesync.png"
-          chmod +x "$B/Linux/MusicDriveSync" "$B/Linux/install.sh"   # artifacts drop the exec bit
-          cp README.txt "$B/"
-          (cd bundle && zip -r -9 ../MusicDriveSync-Bundle.zip MusicDriveSync)
-          unzip -l MusicDriveSync-Bundle.zip
-
-      # Uploaded as the zip itself (no zip-inside-a-zip on the run page).
-      - name: Upload bundle
+          for arch in x64 arm64; do
+            d="linux-$arch/MusicDriveSync"; mkdir -p "$d"
+            cp "artifacts/bin-linux-$arch/MusicDriveSync" "$d/"
+            cp packaging/linux/install.sh "$d/"; cp assets/icon.png "$d/musicdrivesync.png"
+            cat packaging/readme/linux.txt packaging/readme/common.txt > "$d/README.txt"
+            chmod +x "$d/MusicDriveSync" "$d/install.sh"
+            (cd "linux-$arch" && zip -r -9 "../out/MusicDriveSync-Linux-$arch.zip" MusicDriveSync)
+          done
+          d=chromebook/MusicDriveSync; mkdir -p "$d/bin/x86_64" "$d/bin/aarch64"
+          cp artifacts/bin-linux-x64/MusicDriveSync "$d/bin/x86_64/"
+          cp artifacts/bin-linux-arm64/MusicDriveSync "$d/bin/aarch64/"
+          cp packaging/linux/install.sh "$d/"; cp assets/icon.png "$d/musicdrivesync.png"
+          cat packaging/readme/chromebook.txt packaging/readme/common.txt > "$d/README.txt"
+          chmod +x "$d"/bin/*/MusicDriveSync "$d/install.sh"
+          (cd chromebook && zip -r -9 ../out/MusicDriveSync-Chromebook.zip MusicDriveSync)
+          ls -la out
+      - name: Upload zips
         uses: actions/upload-artifact@v7
         with:
-          path: MusicDriveSync-Bundle.zip
-          archive: false
-          if-no-files-found: error
-
-      - name: Decide release version
-        id: release
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            tag="$GITHUB_REF_NAME"
-          else
-            tag="v$(sed -n 's/^VERSION = "\([^"]*\)".*/\1/p' playlist_drive_sync.py)"
-            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-              echo "::notice title=No new release::$tag is already released. Bump VERSION in playlist_drive_sync.py to publish a new one."
-              exit 0
-            fi
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
+          name: MusicDriveSync-all-platforms
+          path: out/*.zip
       - name: Publish GitHub Release
-        if: steps.release.outputs.tag != ''
+        if: needs.plan.outputs.release == 'true'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.release.outputs.tag }}
+          tag_name: ${{ needs.plan.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: MusicDriveSync ${{ steps.release.outputs.tag }}
-          files: MusicDriveSync-Bundle.zip
+          name: MusicDriveSync ${{ needs.plan.outputs.tag }}
+          files: out/*.zip
+          fail_on_unmatched_files: true
           make_latest: true
           generate_release_notes: true
           body: |
-            **Download `MusicDriveSync-Bundle.zip` below.** It has the Windows app, the Linux app (with `install.sh` for your app menu) and a README.
+            **Pick the download for your computer** (each zip has a README with setup steps):
 
-            - **Windows:** unzip, double-click `Windows/MusicDriveSync.exe`. If SmartScreen appears, choose *More info → Run anyway*.
-            - **Linux:** unzip, run `Linux/install.sh` once, then open MusicDriveSync from your app menu.
-            - First run: the app's **Setup & tools** screen installs spotDL, FFmpeg and Deno for you.
+            | Computer | Download |
+            |---|---|
+            | Windows 10/11 | `MusicDriveSync-Windows-x64.zip` |
+            | Mac with Apple chip (M1–M4) | `MusicDriveSync-macOS-AppleSilicon.zip` |
+            | Mac with Intel chip | `MusicDriveSync-macOS-Intel.zip` |
+            | Chromebook (Intel, AMD or ARM) | `MusicDriveSync-Chromebook.zip` |
+            | Linux PC | `MusicDriveSync-Linux-x64.zip` |
+            | Linux on ARM (e.g. Raspberry Pi 64-bit) | `MusicDriveSync-Linux-arm64.zip` |
+
+            On first run, the app's **Setup & tools** screen installs spotDL, FFmpeg and Deno.

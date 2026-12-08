@@ -13,13 +13,36 @@ PLAYLISTS = [
 ]
 
 
+COLORS = [((236, 72, 153), (249, 115, 22)), ((99, 102, 241), (34, 211, 238)),
+          ((239, 68, 68), (250, 204, 21)), ((22, 163, 74), (13, 148, 136))]
+
+
+def demo_cover(path: Path, index: int) -> None:
+    """A simple gradient 'album cover' (needs Pillow; skipped without it)."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return
+    a, b = COLORS[index % len(COLORS)]
+    img = Image.new("RGB", (300, 300))
+    px = img.load()
+    for y in range(300):
+        for x in range(300):
+            t = (x + y) / 600
+            px[x, y] = tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+    ImageDraw.Draw(img).ellipse((90, 90, 210, 210), outline=(255, 255, 255), width=14)
+    img.save(path)
+
+
 def main(root: Path) -> None:
     music = root / "Music"
     music.mkdir(parents=True, exist_ok=True)
     playlists = []
-    for name, pid, songs, removed, last in PLAYLISTS:
+    for index, (name, pid, songs, removed, last) in enumerate(PLAYLISTS):
         folder = music / name
         folder.mkdir(exist_ok=True)
+        if index < 3:
+            demo_cover(folder / "folder.jpg", index)
         for i in range(songs):
             (folder / f"Artist {i % 9} - Track {i + 1}.mp3").write_bytes(b"")
         if removed:

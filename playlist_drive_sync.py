@@ -58,7 +58,7 @@ from typing import Callable, Iterable, Optional
 
 APP_NAME = "MusicDriveSync"
 APP_AUTHOR = "TheFarawayDev"
-VERSION = "1.1.1"  # the release workflow stamps this from the git tag
+VERSION = "1.2.0"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root)
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -66,15 +66,51 @@ PENDING_NAME = ".removed_tracks.json"    # per-playlist removed-but-kept list
 CONFIG_VERSION = 1
 
 IS_WINDOWS = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")
+# ChromeOS runs Linux apps in a Debian container ("Crostini").
+IS_CHROMEOS = IS_LINUX and (Path("/dev/.cros_milestone").exists()
+                            or Path("/opt/google/cros-containers").exists())
 FROZEN = getattr(sys, "frozen", False)   # True inside a PyInstaller binary
+CHROMEOS_REMOVABLE = Path("/mnt/chromeos/removable")   # USB drives shared with Linux
+CHROMEOS_MYFILES = Path("/mnt/chromeos/MyFiles")       # Chromebook "My files" folders shared with Linux
 
 # Hide the console window of child processes when we read their output.
 NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
 
 AUDIO_EXTS = {".mp3", ".m4a", ".opus", ".flac", ".ogg", ".wav"}
 AUDIO_FORMATS = ["mp3", "m4a", "opus", "flac", "ogg", "wav"]
-DEFAULT_TEMPLATE = "{artists} - {title}.{output-ext}"
+BITRATES = ["auto", "128k", "192k", "256k", "320k"]
+NAMING = {  # file-name styles offered in Settings
+    "artist-title": ("Artist - Title", "{artists} - {title}.{output-ext}"),
+    "title-artist": ("Title - Artist", "{title} - {artists}.{output-ext}"),
+    "title": ("Title only", "{title}.{output-ext}"),
+}
+REMOVED_POLICIES = {
+    "keep": "Keep them on the drive",
+    "ask": "Ask me before deleting",
+    "delete": "Delete them automatically",
+}
+DEFAULT_TEMPLATE = NAMING["artist-title"][1]
+COVER_NAMES = ("folder.jpg", "cover.jpg")  # what Windows, Rockbox and most players look for
+
+
+def _augment_path() -> None:
+    """Apps started from a launcher get a bare PATH. Add the usual places
+    where pip, pipx and Homebrew put tools so spotDL/FFmpeg/Deno are found."""
+    home = Path.home()
+    extra = [home / ".local" / "bin"]
+    if IS_MAC:
+        extra += [Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+        extra += sorted(Path(p) for p in glob.glob(str(home / "Library" / "Python" / "3.*" / "bin")))
+        extra += sorted(Path(p) for p in glob.glob("/Library/Frameworks/Python.framework/Versions/3.*/bin"))
+    current = os.environ.get("PATH", "").split(os.pathsep)
+    added = [str(p) for p in extra if p.is_dir() and str(p) not in current]
+    if added:
+        os.environ["PATH"] = os.pathsep.join(current + added)
+
+
+_augment_path()
 
 # Spotify playlist URLs, including /intl-xx/ and spotify:playlist: URIs.
 PLAYLIST_RE = re.compile(
@@ -284,14 +320,27 @@ class AppSettings:
     client_secret: str = ""
     cookie_file: str = ""     # optional YouTube Music cookies.txt
     last_root: str = ""
+    auto_sync: bool = False   # sync automatically when a set-up drive is plugged in
+    threads: int = 4          # songs downloaded at the same time
 
     @classmethod
     def load(cls) -> "AppSettings":
         data = read_json(app_settings_path())
+        out = cls()
         if not isinstance(data, dict):
-            return cls()
-        known = set(cls.__dataclass_fields__)
-        return cls(**{k: str(v) for k, v in data.items() if k in known})
+            return out
+        for name, default in asdict(out).items():
+            value = data.get(name, default)
+            if isinstance(default, bool):
+                setattr(out, name, bool(value))
+            elif isinstance(default, int):
+                try:
+                    setattr(out, name, max(1, min(8, int(value))))
+                except (TypeError, ValueError):
+                    pass
+            else:
+                setattr(out, name, str(value))
+        return out
 
     def save(self) -> None:
         path = app_settings_path()
@@ -302,7 +351,7 @@ class AppSettings:
             pass
 
     def spotdl_args(self) -> list[str]:
-        args: list[str] = []
+        args: list[str] = ["--threads", str(self.threads)]
         if self.client_id.strip() and self.client_secret.strip():
             args += ["--client-id", self.client_id.strip(), "--client-secret", self.client_secret.strip()]
         if self.cookie_file.strip() and Path(self.cookie_file.strip()).is_file():
@@ -342,6 +391,11 @@ def _user_python_paths() -> list[str]:
     return found
 
 
+def _mac_has_dev_tools() -> bool:
+    return (Path("/Library/Developer/CommandLineTools/usr/bin/python3").exists()
+            or Path("/Applications/Xcode.app").exists())
+
+
 def find_python() -> Optional[list[str]]:
     """A real Python interpreter on this computer (not our frozen exe)."""
     names = ["py", "python", "python3"] if IS_WINDOWS else ["python3", "python"]
@@ -350,8 +404,11 @@ def find_python() -> Optional[list[str]]:
         candidates.append([sys.executable])
     for name in names:
         path = shutil.which(name)
-        if path and "WindowsApps" not in path:  # skip the Microsoft Store stub
-            candidates.append([path, "-3"] if name == "py" else [path])
+        if not path or "WindowsApps" in path:  # skip the Microsoft Store stub
+            continue
+        if IS_MAC and path == "/usr/bin/python3" and not _mac_has_dev_tools():
+            continue  # this one only pops up an "install developer tools" dialog
+        candidates.append([path, "-3"] if name == "py" else [path])
     candidates += [[p] for p in _user_python_paths()]
     for cmd in candidates:
         try:
@@ -393,6 +450,7 @@ def _spotdl_candidates() -> Iterable[list[str]]:
 
 
 def find_spotdl() -> tuple[Optional[list[str]], str]:
+    _augment_path()  # pick up folders created by an install moments ago
     tried: set[str] = set()
     for cmd in _spotdl_candidates():
         key = " ".join(cmd)
@@ -437,19 +495,53 @@ def find_deno() -> Optional[str]:
     return None
 
 
-def spotdl_install_command() -> Optional[list[str]]:
-    """The command that installs (or upgrades) spotDL for this user."""
+def can_sudo() -> bool:
+    """Root, or sudo without a password (true in a Chromebook's Linux)."""
+    if IS_WINDOWS:
+        return False
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return True
+    if not shutil.which("sudo"):
+        return False
+    try:
+        return subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _admin() -> list[str]:
+    return [] if (hasattr(os, "geteuid") and os.geteuid() == 0) else ["sudo", "-n"]
+
+
+def apt_steps(*packages: str) -> Optional[list[list[str]]]:
+    """apt commands for Debian/Ubuntu (incl. Chromebooks), if we may run them."""
+    if IS_LINUX and shutil.which("apt-get") and can_sudo():
+        return [_admin() + ["apt-get", "update", "-q"],
+                _admin() + ["apt-get", "install", "-y", "-q", *packages]]
+    return None
+
+
+def spotdl_install_steps() -> Optional[list[list[str]]]:
+    """Commands that install (or upgrade) spotDL for this user, run in order."""
     if not IS_WINDOWS:
         pipx = shutil.which("pipx")
         if pipx:
-            return [pipx, "install", "--force", "spotdl"]
+            return [[pipx, "install", "--force", "spotdl"]]
+        apt = apt_steps("pipx")
+        if apt:  # Debian 12+/Chromebooks block plain `pip install`, so use pipx
+            return apt + [["pipx", "install", "--force", "spotdl"]]
+        if IS_MAC and shutil.which("brew"):
+            return [["brew", "install", "pipx"], ["pipx", "install", "--force", "spotdl"]]
     python = find_python()
     if not python:
         return None
-    cmd = python + ["-m", "pip", "install", "--upgrade", "spotdl"]
-    if not IS_WINDOWS:
-        cmd.insert(len(python) + 3, "--user")
-    return cmd
+    return [python + ["-m", "pip", "install", "--upgrade"] + ([] if IS_WINDOWS else ["--user"]) + ["spotdl"]]
+
+
+def spotdl_install_command() -> Optional[list[str]]:
+    """Single-command form (kept for older callers): the last install step."""
+    steps = spotdl_install_steps()
+    return steps[-1] if steps else None
 
 
 def python_install_command() -> Optional[list[str]]:
@@ -462,10 +554,21 @@ def python_install_command() -> Optional[list[str]]:
     return None
 
 
+def run_steps(steps: list[list[str]], on_line: Callable[[str], None]) -> int:
+    """Run several helper commands in order; stop at the first failure."""
+    for cmd in steps:
+        on_line("$ " + " ".join(cmd))
+        code = run_tool(cmd, on_line)
+        if code != 0:
+            return code
+    return 0
+
+
 def run_tool(cmd: list[str], on_line: Callable[[str], None], answer: str = "n\n") -> int:
     """Run a helper command (installers etc.), streaming its output."""
+    _augment_path()
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", NO_COLOR="1",
-               PIP_DISABLE_PIP_VERSION_CHECK="1")
+               PIP_DISABLE_PIP_VERSION_CHECK="1", DEBIAN_FRONTEND="noninteractive")
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.PIPE, text=True, encoding="utf-8",
@@ -490,6 +593,11 @@ def spotdl_install_hint(ui: ConsoleUI = _console) -> None:
     if IS_WINDOWS:
         print("      1. Install Python 3.10+ from python.org (tick 'Add python.exe to PATH')")
         print("      2. In a new terminal:  pip install spotdl")
+    elif IS_CHROMEOS or (IS_LINUX and shutil.which("apt-get")):
+        print("      sudo apt install pipx && pipx install spotdl")
+    elif IS_MAC:
+        print("      brew install pipx && pipx install spotdl")
+        print("      (or install Python from python.org, then: pip3 install spotdl)")
     else:
         print("      pipx install spotdl        (recommended)")
         print("      pip install --user spotdl")
@@ -501,6 +609,8 @@ def ffmpeg_install_hint() -> None:
     print("      spotdl --download-ffmpeg        (works everywhere)")
     if IS_WINDOWS:
         print("      winget install Gyan.FFmpeg")
+    elif IS_MAC:
+        print("      brew install ffmpeg")
     else:
         print("      sudo apt install ffmpeg        (Debian/Ubuntu/Mint)")
         print("      sudo dnf install ffmpeg        (Fedora)")
@@ -620,10 +730,42 @@ def _linux_mounts() -> Iterable[tuple[str, str, str]]:
                 yield key, path.name, kind
 
 
+def _chromeos_shared() -> Iterable[tuple[str, str, str]]:
+    """On a Chromebook, USB drives and folders appear only after you
+    right-click them in Files and choose "Share with Linux"."""
+    try:
+        for path in sorted(CHROMEOS_REMOVABLE.iterdir()):
+            if path.is_dir():
+                yield str(path), path.name, "USB drive"
+    except OSError:
+        pass
+    try:
+        for path in sorted(CHROMEOS_MYFILES.iterdir()):
+            if path.is_dir():
+                yield str(path), f"My files › {path.name}", "shared folder"
+    except OSError:
+        pass
+
+
+def _mac_volumes() -> Iterable[tuple[str, str, str]]:
+    try:
+        for path in sorted(Path("/Volumes").iterdir()):
+            # The startup disk shows up here as a link to "/"; skip it.
+            if os.path.realpath(path) == "/" or not os.path.ismount(path):
+                continue
+            yield str(path), path.name, "volume"
+    except OSError:
+        pass
+
+
 def detect_drives() -> list[Drive]:
     try:
         if IS_WINDOWS:
             raw = list(_windows_drives())
+        elif IS_MAC:
+            raw = list(_mac_volumes())
+        elif IS_CHROMEOS:
+            raw = list(_chromeos_shared()) + [m for m in _linux_mounts() if not m[0].startswith("/mnt/chromeos")]
         elif IS_LINUX:
             raw = list(_linux_mounts())
         else:
@@ -749,8 +891,25 @@ class DriveConfig:
     output_template: str = DEFAULT_TEMPLATE
     extra_spotdl_args: list[str] = field(default_factory=list)
     playlists: list[Playlist] = field(default_factory=list)
+    # Drive settings (shown in Settings → This drive)
+    bitrate: str = "auto"            # one of BITRATES
+    naming: str = "artist-title"     # key of NAMING, or "custom" (uses output_template)
+    simple_names: bool = False       # plain ASCII file names for older players
+    removed_songs: str = "keep"      # key of REMOVED_POLICIES
+    m3u: bool = True                 # write a .m3u8 playlist file per folder
+    playlist_album: bool = False     # tag songs as one album per playlist with its cover
+    save_cover: bool = True          # save the playlist cover as folder.jpg / cover.jpg
+    lyrics: bool = False             # save synced lyrics (.lrc)
+    skip_explicit: bool = False
     is_new: bool = False
     load_warning: str = ""
+
+    BOOL_OPTIONS = ("simple_names", "m3u", "playlist_album", "save_cover", "lyrics", "skip_explicit")
+
+    @property
+    def template(self) -> str:
+        """File-name template passed to spotDL."""
+        return NAMING[self.naming][1] if self.naming in NAMING else self.output_template
 
     @property
     def path(self) -> Path:
@@ -786,6 +945,17 @@ class DriveConfig:
         fmt = str(data.get("audio_format", cfg.audio_format))
         cfg.audio_format = fmt if fmt in AUDIO_FORMATS else "mp3"
         cfg.output_template = str(data.get("output_template", DEFAULT_TEMPLATE))
+        naming = str(data.get("naming", ""))
+        if naming not in NAMING:  # older configs: work it out from the template
+            naming = next((k for k, (_, t) in NAMING.items() if t == cfg.output_template), "custom")
+        cfg.naming = naming
+        bitrate = str(data.get("bitrate", "auto"))
+        cfg.bitrate = bitrate if bitrate in BITRATES else "auto"
+        removed = str(data.get("removed_songs", "keep"))
+        cfg.removed_songs = removed if removed in REMOVED_POLICIES else "keep"
+        for name in cls.BOOL_OPTIONS:
+            if isinstance(data.get(name), bool):
+                setattr(cfg, name, data[name])
         extra = data.get("extra_spotdl_args", [])
         cfg.extra_spotdl_args = [str(a) for a in extra] if isinstance(extra, list) else []
         known = set(Playlist.__dataclass_fields__)
@@ -800,7 +970,11 @@ class DriveConfig:
             "config_version": CONFIG_VERSION,
             "music_dir": self.music_dir,
             "audio_format": self.audio_format,
-            "output_template": self.output_template,
+            "output_template": self.template,
+            "naming": self.naming,
+            "bitrate": self.bitrate,
+            "removed_songs": self.removed_songs,
+            **{name: getattr(self, name) for name in self.BOOL_OPTIONS},
             "extra_spotdl_args": self.extra_spotdl_args,
             "playlists": [asdict(p) for p in self.playlists],
         }
@@ -872,26 +1046,87 @@ def canonical_url(playlist_id: str) -> str:
     return f"https://open.spotify.com/playlist/{playlist_id}"
 
 
-def fetch_playlist_title(playlist_id: str) -> Optional[str]:
-    """Best-effort playlist name from the public Spotify page (no login)."""
-    request = urllib.request.Request(
-        canonical_url(playlist_id),
-        headers={"User-Agent": "Mozilla/5.0 (MusicDriveSync)", "Accept-Language": "en"},
-    )
+def _meta(page: str, prop: str) -> Optional[str]:
+    for pattern in (rf'<meta[^>]+property="{prop}"[^>]+content="([^"]*)"',
+                    rf'<meta[^>]+content="([^"]*)"[^>]+property="{prop}"'):
+        match = re.search(pattern, page)
+        if match:
+            return html.unescape(match.group(1)).strip()
+    return None
+
+
+def parse_playlist_page(page: str) -> dict:
+    """Name and cover image URL from a public Spotify playlist page."""
+    title = _meta(page, "og:title")
+    if not title:
+        match = re.search(r"<title>(.*?)</title>", page, re.S)
+        title = html.unescape(match.group(1)).strip() if match else None
+    if title:
+        title = re.sub(r"\s*\|\s*Spotify\s*$", "", title)
+        title = re.sub(r"\s*-\s*playlist by .*$", "", title, flags=re.I) or None
+    image = _meta(page, "og:image")
+    return {"title": title or None, "image": image if image and image.startswith("https://") else None}
+
+
+def _http_get(url: str, limit: int = 2_000_000, timeout: int = 15) -> Optional[bytes]:
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (MusicDriveSync)",
+                                                   "Accept-Language": "en"})
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
-            page = response.read(500_000).decode("utf-8", "replace")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read(limit)
     except Exception:
         return None
-    match = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]*)"', page) or re.search(
-        r"<title>(.*?)</title>", page, re.S
-    )
-    if not match:
+
+
+def fetch_playlist_info(playlist_id: str) -> dict:
+    """Best-effort name and cover URL for a playlist (no login needed)."""
+    data = _http_get(canonical_url(playlist_id), limit=600_000, timeout=10)
+    if not data:
+        return {"title": None, "image": None}
+    return parse_playlist_page(data.decode("utf-8", "replace"))
+
+
+def fetch_playlist_title(playlist_id: str) -> Optional[str]:
+    return fetch_playlist_info(playlist_id)["title"]
+
+
+def prepare_cover(jpeg: bytes, size: int = 500) -> bytes:
+    """Make cover art that small MP3 players can show: square, at most 500 px,
+    baseline (non-progressive) JPEG. Without Pillow the original is kept."""
+    try:
+        import io
+
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(jpeg)).convert("RGB")
+        img.thumbnail((size, size))
+        out = io.BytesIO()
+        img.save(out, format="JPEG", quality=88, progressive=False, optimize=True)
+        return out.getvalue()
+    except Exception:
+        return jpeg
+
+
+def save_playlist_cover(playlist: "Playlist", folder: Path, max_age_days: int = 7) -> Optional[Path]:
+    """Save the playlist cover as folder.jpg + cover.jpg (refreshed weekly)."""
+    target = folder / COVER_NAMES[0]
+    try:
+        if target.is_file() and (datetime.now().timestamp() - target.stat().st_mtime) < max_age_days * 86400:
+            return target
+    except OSError:
+        pass
+    pid = parse_playlist_id(playlist.url)
+    info = fetch_playlist_info(pid) if pid else {}
+    image = _http_get(info["image"]) if info.get("image") else None
+    if not image:
         return None
-    title = html.unescape(match.group(1)).strip()
-    title = re.sub(r"\s*\|\s*Spotify\s*$", "", title)
-    title = re.sub(r"\s*-\s*playlist by .*$", "", title, flags=re.I)
-    return title or None
+    image = prepare_cover(image)
+    try:
+        for name in COVER_NAMES:
+            (folder / name).write_bytes(image)
+    except OSError:
+        return None
+    return target
 
 
 def unique_folder(cfg: DriveConfig, wanted: str, ignore: Optional[Playlist] = None) -> str:
@@ -1030,10 +1265,22 @@ def build_spotdl_command(tools: Tools, cfg: DriveConfig, playlist: Playlist, fol
     else:
         query = [playlist.url, "--save-file", STATE_NAME]     # first run creates state
     cmd = [*tools.spotdl, "sync", *query,
-           "--output", cfg.output_template,
+           "--output", cfg.template,
            "--format", cfg.audio_format]
     if tools.ffmpeg:
         cmd += ["--ffmpeg", tools.ffmpeg]
+    if cfg.bitrate != "auto":
+        cmd += ["--bitrate", cfg.bitrate]
+    if cfg.simple_names:
+        cmd += ["--restrict", "ascii"]
+    if cfg.m3u:
+        cmd += ["--m3u", f"{playlist.folder}.m3u8"]
+    if cfg.playlist_album:
+        cmd.append("--playlist-numbering")
+    if cfg.lyrics:
+        cmd += ["--lyrics", "synced", "musixmatch", "genius", "--generate-lrc", "--sync-remove-lrc"]
+    if cfg.skip_explicit:
+        cmd.append("--skip-explicit")
     if not delete:
         cmd.append("--sync-without-deleting")
     if simple:
@@ -1128,7 +1375,7 @@ def prune_removed(tools: Tools, cfg: DriveConfig, playlist: Playlist, folder: Pa
     return True
 
 
-def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: bool,
+def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Optional[bool],
                   assume_yes: bool, ui: ConsoleUI = _console,
                   settings: Optional[AppSettings] = None) -> bool:
     folder = cfg.playlist_dir(playlist)
@@ -1163,6 +1410,15 @@ def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: boo
     added = count_tracks(folder) - before_files
     ui.ok(f"{len(new_songs)} tracks in playlist, {max(added, 0)} new file(s) on the drive.")
 
+    if cfg.save_cover and not ui.cancelled:
+        if save_playlist_cover(playlist, folder):
+            ui.info("Playlist cover saved as folder.jpg.")
+
+    # prune=None means "follow the drive's setting for songs removed on Spotify".
+    if prune is None:
+        prune = cfg.removed_songs in ("ask", "delete")
+    if prune and cfg.removed_songs == "delete":
+        assume_yes = True
     if pending_list:
         if prune:
             return prune_removed(tools, cfg, playlist, folder, pending_list, assume_yes, ui, settings)
@@ -1170,7 +1426,7 @@ def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: boo
     return True
 
 
-def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: bool,
+def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: Optional[bool],
               assume_yes: bool, ui: ConsoleUI = _console,
               settings: Optional[AppSettings] = None) -> bool:
     if not playlists:
@@ -1437,7 +1693,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 success = add_playlist_cli(cfg, url=args.add, folder=args.folder, interactive=False) is not None
             if args.sync_all:
                 ui = ConsoleUI(interactive=False)
-                success = sync_many(tools, cfg, cfg.playlists, args.prune, args.yes, ui, settings) and success
+                prune = True if args.prune else None  # None: use the drive's setting
+                success = sync_many(tools, cfg, cfg.playlists, prune, args.yes, ui, settings) and success
             return 0 if success else 1
 
         if menu(tools, cfg, settings) == "quit":

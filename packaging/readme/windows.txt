@@ -1,0 +1,24 @@
+MusicDriveSync for Windows 10/11
+================================
+Keeps your Spotify playlists synced onto USB drives, SD cards and MP3
+players. Each playlist gets its own folder; later syncs only download
+what's new.
+
+START
+-----
+Double-click MusicDriveSync.exe (keep it anywhere, e.g. your Desktop).
+If SmartScreen says "Windows protected your PC", click "More info" ->
+"Run anyway". The app isn't code-signed.
+
+FIRST TIME: HELPER TOOLS
+------------------------
+The app uses spotDL (finds songs), FFmpeg (converts audio) and Deno
+(gets past YouTube's checks). If any are missing, "Setup & tools" opens:
+  * spotDL -> Install. It needs Python; if Python is missing, click
+    "Install Python" first (or get it from python.org and tick
+    "Add python.exe to PATH").
+  * FFmpeg -> Download.   * Deno -> Download.
+The dots at the top right turn green when everything is ready.
+By hand instead:  pip install spotdl
+                  spotdl --download-ffmpeg
+                  spotdl --download-deno
