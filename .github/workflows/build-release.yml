@@ -313,14 +313,17 @@ jobs:
         with:
           name: MusicDriveSync-Windows-x64.zip
           path: out
+          skip-decompress: true   # keep the zip as a zip
       - uses: actions/download-artifact@v8
         with:
           name: MusicDriveSync-macOS-AppleSilicon.zip
           path: out
+          skip-decompress: true   # keep the zip as a zip
       - uses: actions/download-artifact@v8
         with:
           name: MusicDriveSync-macOS-Intel.zip
           path: out
+          skip-decompress: true   # keep the zip as a zip
       - name: Make Linux and Chromebook zips
         run: |
           set -euo pipefail
