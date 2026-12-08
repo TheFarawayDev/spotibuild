@@ -103,9 +103,14 @@ def main() -> int:
         playlist_file.write_text(json.dumps([song(4), song(5), song(1)]))
         run("--path", str(drive), "--sync-all")
         assert files() == ["Artist - Song 1.mp3", "Artist - Song 4.mp3", "Artist - Song 5.mp3"], files()
-        m3u = (drive / "Music" / "Road_ Trip" / "Road_ Trip.m3u8").read_text(encoding="utf-8").split()
-        assert m3u and not any(p.name.startswith(".mds-sorting") for p in (drive / "Music").iterdir())
-        step("--device mp3player: player settings, sync re-orders files without losing any")
+        assert not any(p.name.startswith(".mds-sorting") for p in (drive / "Music").iterdir())
+        # a playlist file the player's Playlists menu can open: top of the drive, backslashes, CRLF
+        raw = (drive / "Road_ Trip.m3u").read_bytes()
+        assert raw.split(b"\r\n")[:3] == [b"Music\\Road_ Trip\\Artist - Song 4.mp3",
+                                          b"Music\\Road_ Trip\\Artist - Song 5.mp3",
+                                          b"Music\\Road_ Trip\\Artist - Song 1.mp3"], raw
+        assert not list((drive / "Music" / "Road_ Trip").glob("*.m3u8")), "spotDL's .m3u8 shows 'no data'"
+        step("--device mp3player: player settings, playlist file the player can open, files kept")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

@@ -64,7 +64,34 @@ APP_AUTHOR = "TheFarawayDev"
 AUTHOR_URL = "https://github.com/TheFarawayDev"
 AVATAR_URL = "https://github.com/TheFarawayDev.png?size=160"
 RELEASES_URL = "https://github.com/TheFarawayDev/spotibuild/releases"
-VERSION = "1.5.0"  # the release workflow stamps this from the git tag
+
+# Every release gets a name (newest first): shown in Settings -> About.
+VERSION_HISTORY = [
+    ("1.6.0", "Breakwater", "Playlists that work on MP3 players, a new Activity panel, a better progress bar"),
+    ("1.5.0", "Tidal", "New logo, blue and grey look, About page, startup animation"),
+    ("1.4.0", "Riptide", "Much faster syncing: unchanged playlists are skipped"),
+    ("1.3.1", "Driftwood", "AGPTEK and MP3-player support, Eject button"),
+    ("1.3.0", "Swell", "Spotify-style window, automatic sync every few minutes"),
+    ("1.2.0", "Undertow", "Separate downloads per system, Chromebook support, cover art, auto-delete"),
+    ("1.1.1", "Ripple", "Desktop window for Windows, macOS and Linux, setup of helper tools"),
+    ("1.0.0", "Shoreline", "First release: sync Spotify playlists to USB drives"),
+]
+
+
+def version_name(version: str = "") -> str:
+    version = version or VERSION
+    return next((name for v, name, _ in VERSION_HISTORY if v == version), "")
+
+
+def build_info() -> tuple[str, str]:
+    """(when this copy was compiled, as an ISO UTC time, commit) or ('', '') from source."""
+    try:
+        import musicdrivesync_build as b
+
+        return b.BUILD_TIME, b.BUILD_COMMIT
+    except Exception:
+        return "", ""
+VERSION = "1.6.0"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root)
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -102,16 +129,17 @@ DEFAULT_TEMPLATE = NAMING["artist-title"][1]
 COVER_NAMES = ("folder.jpg", "cover.jpg")  # what Windows, Rockbox and most players look for
 SORT_TMP_PREFIX = ".mds-sorting-"          # temporary folder used while re-ordering files
 READY_NAME = ".player_ready.json"          # which files already have player-sized album art
+ORDER_M3U = ".mds-order.m3u8"              # spotDL's playlist file, only read for the play order
 
 # What the drive is used in. Choosing a device applies the settings that suit it.
 DEVICES = {
     "generic": ("USB drive / any device", {}),
     "mp3player": ("AGPTEK or other MP3 player", {
         "audio_format": "mp3", "bitrate": "320k", "lyrics": True, "player_order": True,
-        "small_art": True, "save_cover": True}),
+        "small_art": True, "save_cover": True, "m3u": True}),
     "car": ("Car stereo", {
         "audio_format": "mp3", "bitrate": "320k", "player_order": True, "small_art": True,
-        "simple_names": True}),
+        "simple_names": True, "m3u": True}),
 }
 PLAYER_FORMATS = {"mp3", "flac", "wav"}    # what basic MP3 players (AGPTEK etc.) can play
 
@@ -1304,6 +1332,10 @@ def delete_playlist_folder(cfg: DriveConfig, playlist: Playlist) -> bool:
     folder = cfg.playlist_dir(playlist)
     if folder.is_dir() and cfg.music_root.resolve() in folder.resolve().parents:
         shutil.rmtree(folder, ignore_errors=True)
+        try:  # its playlist file for MP3 players, if any
+            player_playlist_path(cfg, playlist).unlink()
+        except OSError:
+            pass
         return True
     return False
 
@@ -1312,6 +1344,10 @@ def rename_folder(cfg: DriveConfig, playlist: Playlist, wanted: str) -> str:
     """Rename a playlist folder; returns the final name. Raises OSError."""
     new_name = unique_folder(cfg, safe_folder_name(wanted), ignore=playlist)
     if new_name != playlist.folder:
+        try:  # the MP3-player playlist file is named after the folder; rewritten next sync
+            player_playlist_path(cfg, playlist).unlink()
+        except OSError:
+            pass
         old_dir = cfg.playlist_dir(playlist)
         if old_dir.exists():
             old_dir.rename(cfg.music_root / new_name)  # the .spotdl state moves with it
@@ -1409,8 +1445,12 @@ def build_spotdl_command(tools: Tools, cfg: DriveConfig, playlist: Playlist, fol
         cmd += ["--bitrate", cfg.bitrate]
     if cfg.simple_names:
         cmd += ["--restrict", "ascii"]
-    if cfg.m3u or cfg.player_order:  # the playlist file also tells us the playlist order
+    if cfg.m3u and not cfg.is_player:
         cmd += ["--m3u", f"{playlist.folder}.m3u8"]
+    elif cfg.m3u or cfg.player_order:
+        # MP3 players can't read spotDL's .m3u8 ("no data"): it is only used for the song
+        # order, and a playlist file the player understands is written separately.
+        cmd += ["--m3u", ORDER_M3U]
     if cfg.is_player and cfg.audio_format in ("flac", "wav"):
         # Basic players handle CD-quality audio; 24-bit / 48 kHz files can stutter or be skipped.
         cmd.append("--ffmpeg-args=-sample_fmt s16 -ar 44100")
@@ -1580,9 +1620,13 @@ def track_ids_of(songs: list[dict]) -> list[str]:
 
 
 def save_quick_state(folder: Path, cfg: DriveConfig, songs: list[dict], complete: bool) -> None:
+    old = read_json(folder / QUICK_NAME)
+    state = {"tracks": track_ids_of(songs), "complete": complete,
+             "settings": song_fingerprint(cfg), "checked": now_stamp()}
+    if isinstance(old, dict) and isinstance(old.get("order"), list):
+        state["order"] = old["order"]  # song order for MP3 players (see tidy_order_file)
     try:
-        write_json_atomic(folder / QUICK_NAME, {"tracks": track_ids_of(songs), "complete": complete,
-                                                "settings": song_fingerprint(cfg), "checked": now_stamp()})
+        write_json_atomic(folder / QUICK_NAME, state)
     except OSError:
         pass
 
@@ -1677,15 +1721,84 @@ def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Opt
 # --------------------------------------------------------------------------
 
 
-def playlist_order(folder: Path, playlist: Playlist) -> list[str]:
-    """File names in playlist order, read from the .m3u8 spotDL writes."""
-    m3u = folder / f"{playlist.folder}.m3u8"
+def read_m3u_names(m3u: Path) -> Optional[list[str]]:
     try:
-        lines = m3u.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = m3u.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     except OSError:
-        return []
+        return None
     return [Path(line.strip().replace("\\", "/")).name for line in lines
             if line.strip() and not line.startswith("#")]
+
+
+def playlist_order(folder: Path, playlist: Playlist) -> list[str]:
+    """File names in playlist order: from the playlist file spotDL writes, or the copy
+    of that order kept after the file was tidied away."""
+    for m3u in (folder / ORDER_M3U, folder / f"{playlist.folder}.m3u8"):
+        names = read_m3u_names(m3u)
+        if names is not None:
+            return names
+    state = read_json(folder / QUICK_NAME)
+    order = state.get("order") if isinstance(state, dict) else None
+    return [str(n) for n in order] if isinstance(order, list) else []
+
+
+def player_playlist_path(cfg: DriveConfig, playlist: Playlist) -> Path:
+    return cfg.root / f"{playlist.folder}.m3u"
+
+
+def write_player_playlist(cfg: DriveConfig, playlist: Playlist, folder: Path, order: list[str]) -> bool:
+    """A playlist file basic MP3 players (AGPTEK and others) can open.
+
+    Their firmware wants Windows conventions: the file at the top of the drive,
+    paths from the top of the drive with backslashes, CRLF line endings and
+    no Unicode marker unless a name needs one. Returns True if the file changed."""
+    try:
+        rel = folder.resolve().relative_to(cfg.root.resolve())
+    except (OSError, ValueError):
+        return False
+    songs = [n for n in order if Path(n).suffix.lower() in AUDIO_EXTS and (folder / n).is_file()]
+    if not songs:
+        return False
+    prefix = "\\".join(rel.parts)
+    lines = [(prefix + "\\" + n) if prefix else n for n in songs]
+    text = "\r\n".join(lines) + "\r\n"
+    try:
+        data = text.encode("cp1252")
+    except UnicodeEncodeError:
+        data = text.encode("utf-8-sig")  # names beyond Western letters: mark it as UTF-8
+    target = player_playlist_path(cfg, playlist)
+    try:
+        if target.is_file() and target.read_bytes() == data:
+            return False
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+        return True
+    except OSError:
+        return False
+
+
+def tidy_order_file(folder: Path, playlist: Playlist) -> None:
+    """Keep spotDL's song order in our state file and remove its .m3u8 from the player
+    (the player lists it as a playlist that shows "no data")."""
+    stored = False
+    for m3u in (folder / ORDER_M3U, folder / f"{playlist.folder}.m3u8"):  # newest first
+        names = read_m3u_names(m3u)
+        if names is None:
+            continue
+        state = read_json(folder / QUICK_NAME)
+        state = state if isinstance(state, dict) else {}
+        if names and not stored:  # an older .m3u8 never overrides the fresh order
+            stored = True
+            state["order"] = names
+            try:
+                write_json_atomic(folder / QUICK_NAME, state)
+            except OSError:
+                pass
+        try:
+            m3u.unlink()
+        except OSError:
+            pass
 
 
 def desired_order(folder: Path, playlist: Playlist) -> list[str]:
@@ -1897,8 +2010,14 @@ def prepare_for_player(cfg: DriveConfig, playlist: Playlist, folder: Path, ui: C
             shrunk = shrink_folder_art(folder, ui)
             if shrunk:
                 ui.info(f"Album art made player-sized in {shrunk} song(s).")
+        if cfg.is_player:
+            tidy_order_file(folder, playlist)
+        order = desired_order(folder, playlist)
+        if cfg.is_player:
+            if cfg.m3u and write_player_playlist(cfg, playlist, folder, order):
+                ui.info(f"Playlist file for the player's Playlists menu: {player_playlist_path(cfg, playlist).name}")
         if cfg.player_order:
-            if sort_folder_for_player(folder, desired_order(folder, playlist)):
+            if sort_folder_for_player(folder, order):
                 ui.info("Songs re-ordered so the player plays them in playlist order.")
     except OSError as exc:
         ui.warn(f"Couldn't finish preparing the folder for your player: {exc}")

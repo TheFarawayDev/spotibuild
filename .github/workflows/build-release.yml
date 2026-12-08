@@ -109,6 +109,8 @@ jobs:
       - name: Stamp version
         shell: bash
         run: sed -i "s/^VERSION = .*/VERSION = \"${{ needs.plan.outputs.version }}\"/" playlist_drive_sync.py
+      - name: Stamp build time
+        run: python tools/stamp_build.py
       - run: python -m pip install --upgrade pip -r requirements-build.txt
       - name: Build
         run: pyinstaller --onefile --windowed --clean --noconfirm --name MusicDriveSync --icon assets/icon.ico --hidden-import PIL._tkinter_finder playlist_drive_sync.py
@@ -171,6 +173,8 @@ jobs:
           python-version: "3.12"
       - name: Stamp version
         run: sed -i '' "s/^VERSION = .*/VERSION = \"${{ needs.plan.outputs.version }}\"/" playlist_drive_sync.py
+      - name: Stamp build time
+        run: python tools/stamp_build.py
       - run: python -m pip install --upgrade pip -r requirements-build.txt
       - name: Engine tests
         run: python tests/test_engine.py
@@ -234,6 +238,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Stamp version
         run: sed -i "s/^VERSION = .*/VERSION = \"${{ needs.plan.outputs.version }}\"/" playlist_drive_sync.py
+      - name: Stamp build time
+        run: python tools/stamp_build.py
       # Debian 11 is end-of-life, so no apt here; the window is checked in linux-compat.
       - run: python -m pip install --upgrade pip -r requirements-build.txt
       - name: Build
