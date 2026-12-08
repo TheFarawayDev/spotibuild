@@ -1185,16 +1185,22 @@ class Toast:
         self.pad = px(18)  # room for the wobble and the splash
         cw, ch = self.w + 2 * self.pad, self.h + self.pad
         c = tk.Canvas(self.app.main, width=cw, height=ch, bg=self.behind, highlightthickness=0, bd=0)
-        c.place(relx=0.5, rely=1.0, y=-px(20) + self.pad // 2, anchor="s")
-        self.fx, self.cw, self.ch = c, cw, ch
+        self.fx, self.cw, self.ch = c, cw, ch  # placed once its frames are ready
         return c
 
-    def _draw(self, shapes) -> None:
-        img = wg.blob_image(self.cw, self.ch, self.behind, self.color, shapes)
-        if img is not None and self.fx is not None:
-            self.fx.delete("all")
-            self.fx.create_image(0, 0, image=img, anchor="nw")
-            self.fx.image = img
+    def _render(self, shape_at: Callable[[float], list], n: int) -> list:
+        """Every frame drawn up front, so playing them is just swapping pictures."""
+        return [wg.blob_image(self.cw, self.ch, self.behind, self.color, shape_at(i / (n - 1))) for i in range(n)]
+
+    def _play(self, frames: list, ms: int, done: Callable[[], None]) -> None:
+        c = self.fx
+        item = c.create_image(0, 0, image=frames[0], anchor="nw")
+        c.frames = frames
+        c.place(relx=0.5, rely=1.0, y=-px(20) + self.pad // 2, anchor="s")
+        c.update_idletasks()
+        n = len(frames)
+        wg.animate(self.app.root, ms, lambda t: c.itemconfigure(item, image=frames[min(n - 1, int(t * (n - 1) + 0.5))]),
+                   done)
 
     def splash_in(self) -> None:
         self._canvas()
@@ -1203,24 +1209,23 @@ class Toast:
         d = min(h * 0.62, px(30))
         r_final = px(8)
 
-        def step(t):
+        def shapes(t):
             if t < 0.3:  # a drop falls into place, stretched by its speed
                 u = wg.ease_in(t / 0.3)
                 y = d / 2 + (cy - d / 2) * u
-                self._draw([(cx, y, d * (1 - 0.12 * u), d * (1 + 0.22 * u), d)])
-                return
+                return [(cx, y, d * (1 - 0.12 * u), d * (1 + 0.22 * u), d)]
             u = (t - 0.3) / 0.7  # it splashes out into the pill and settles
             e = wg.spring(u)
             bw = d + (w - d) * e
             bh = (d + (h - d) * min(1.0, e * 1.15)) * (1 - wg.wobble(u, 0.16, 3))
             r = r_final + (bh / 2 - r_final) * (1 - wg.ease_out(u)) ** 2
-            shapes = [(cx, cy, bw, bh, r)]
+            out = [(cx, cy, bw, bh, r)]
             if u < 0.55:  # two little droplets thrown out by the splash
                 k = u / 0.55
                 for side in (-1, 1):
-                    shapes.append((cx + side * (bw / 2 + k * pad * 1.6), cy - math.sin(k * math.pi) * h * 0.45,
-                                   d * 0.24 * (1 - k), d * 0.24 * (1 - k), d))
-            self._draw(shapes)
+                    out.append((cx + side * (bw / 2 + k * pad * 1.6), cy - math.sin(k * math.pi) * h * 0.45,
+                                d * 0.24 * (1 - k), d * 0.24 * (1 - k), d))
+            return out
 
         def filled():
             if self.fx is not None:
@@ -1229,7 +1234,7 @@ class Toast:
             if not self.closed:
                 self.place_frame()  # the text fills in
 
-        wg.animate(self.app.root, self.OPEN_MS, step, filled)
+        self._play(self._render(shapes, 30), self.OPEN_MS, filled)
 
     def close(self) -> None:
         if self.closed:
@@ -1242,23 +1247,23 @@ class Toast:
         if not animated:
             self._gone()
             return
-        self.frame.place_forget()
         self._canvas()
         w, h, pad = self.w, self.h, self.pad
         cx, cy = self.cw / 2, pad / 2 + h / 2
         d = min(h * 0.62, px(30))
 
-        def step(t):
+        def shapes(t):
             if t < 0.55:  # the pill draws itself back into a drop
                 u = wg.ease_in(t / 0.55)
                 bw = w - (w - d) * u
                 bh = h - (h - d) * u
-                self._draw([(cx, cy, bw, bh, px(8) + (bh / 2 - px(8)) * u)])
-            else:  # …that slides away downwards
-                u = wg.ease_in((t - 0.55) / 0.45)
-                self._draw([(cx, cy + u * (self.ch - cy + d), d * (1 - 0.15 * u), d * (1 + 0.2 * u), d)])
+                return [(cx, cy, bw, bh, px(8) + (bh / 2 - px(8)) * u)]
+            u = wg.ease_in((t - 0.55) / 0.45)  # …that slides away downwards
+            return [(cx, cy + u * (self.ch - cy + d), d * (1 - 0.15 * u), d * (1 + 0.2 * u), d)]
 
-        wg.animate(self.app.root, self.CLOSE_MS, step, self._gone)
+        frames = self._render(shapes, 18)
+        self._play(frames, self.CLOSE_MS, self._gone)
+        self.frame.place_forget()  # the first frame already shows the toast exactly
 
     def _gone(self) -> None:
         for w in (self.fx, self.frame):
@@ -1503,29 +1508,107 @@ class Dialog(tk.Toplevel):
         self.result = None
         self.destroy()
 
+    # -- liquid open / close, pre-rendered so the dialog itself never changes size --
+    def _fx_margins(self, w: int, h: int) -> tuple[int, int, int]:
+        return int(w * 0.1) + px(12), px(72) + max(18, int(h * 0.08)), int(h * 0.16) + px(16)
+
+    def _liquid_open(self, x: int, y: int, w: int, h: int) -> bool:
+        """Play a drop falling in and filling the dialog's space, then show the real
+        dialog in one go. False when this computer can't (the dialog just appears)."""
+        side, top, bottom = self._fx_margins(w, h)
+        rx, ry, rw, rh = x - side, y - top, w + 2 * side, h + top + bottom
+        transparent = core.IS_MAC
+        if transparent:
+            backdrop = Image.new("RGBA", (rw, rh), (0, 0, 0, 0)) if Image is not None else None
+        else:
+            backdrop = wg.grab_screen(rx, ry, rw, rh)
+        if backdrop is None:
+            return False
+        try:
+            frames = wg.liquid_open_frames(backdrop, (side, top, w, h), D_BG, T.border)
+        except Exception:
+            return False
+        self._fx = {"region": (rx, ry, rw, rh), "backdrop": None if transparent else backdrop}
+        overlay = wg.Overlay(self.app.root, rx, ry, rw, rh, transparent=transparent)
+        overlay.show(frames[0])
+        self.geometry(f"{w}x{h}+{x}+{y}")
+
+        def filled():
+            # the real dialog takes over from the last frame, which matches it exactly
+            try:
+                self.deiconify()
+                dark_title_bar(self, D_BG)
+                self.update_idletasks()
+                if core.IS_WINDOWS or core.IS_MAC:  # cross-fade from the last frame to the dialog
+                    overlay.lift()
+                    self.after(30, overlay.fade_away)
+                else:  # the dialog is already drawn on top: just remove the frames underneath
+                    overlay.close()
+            except tk.TclError:
+                overlay.close()
+
+        overlay.play(frames, 470, filled)
+        return True
+
     def destroy(self):
         """Closing drains the dialog away (unless the whole app is closing)."""
         if self._closing or getattr(self.app, "quitting", False) or not wg.motion_on():
-            return tk.Toplevel.destroy(self)
-        try:
-            viewable = bool(self.winfo_viewable())
-        except tk.TclError:
-            viewable = False
-        if not viewable:
             return tk.Toplevel.destroy(self)
         self._closing = True
         try:
             self.grab_release()
         except tk.TclError:
             pass
+        overlay = None
+        try:
+            if self.winfo_viewable():
+                overlay = self._liquid_close()
+        except Exception:
+            overlay = None
+        tk.Toplevel.destroy(self)  # the overlay already shows it, so it can go at once
+        if overlay is not None:
+            overlay[0].play(overlay[1], 250, overlay[0].close)
 
-        def gone():
-            try:
-                tk.Toplevel.destroy(self)
-            except tk.TclError:
-                pass
+    def _liquid_close(self):
+        fx = getattr(self, "_fx", None)
+        if not fx or not fx.get("backdrop"):
+            if core.IS_MAC:
+                self._fade_close()
+            return None
+        self.update_idletasks()
+        # the whole window as it looks now, title bar included
+        ox, oy = self.winfo_x(), self.winfo_y()
+        cx, cy, w, h = self.winfo_rootx(), self.winfo_rooty(), self.winfo_width(), self.winfo_height()
+        edge = max(0, cx - ox)
+        ow, oh = w + 2 * edge, (cy - oy) + h + edge
+        rx, ry, rw, rh = fx["region"]
+        slide = max(30, int(oh * 0.12))
+        if ox < rx or oy < ry or ox + ow > rx + rw or oy + oh + slide > ry + rh:
+            return None  # the dialog was dragged away from where it opened
+        snap = wg.grab_screen(ox, oy, ow, oh)
+        now = wg.grab_screen(rx, ry, rw, rh)
+        if snap is None or now is None:
+            return None
+        # behind the dialog: the screen around it now, and beneath it the screen from before it opened
+        base = now.copy()
+        under = (ox - rx, oy - ry, ox - rx + ow, oy - ry + oh)
+        base.paste(fx["backdrop"].crop(under), under[:2])
+        frames = wg.liquid_close_frames(base, snap, (ox - rx, oy - ry))
+        overlay = wg.Overlay(self.app.root, rx, ry, rw, rh)
+        overlay.show(frames[0])
+        return overlay, frames
 
-        wg.window_liquid_close(self, self.outer, gone)
+    def _fade_close(self) -> None:
+        """macOS (whose screen can't be read without permission): fade and slide only."""
+        try:
+            gx, gy = self.winfo_x(), self.winfo_y()
+            for i in range(1, 9):
+                self.attributes("-alpha", 1 - i / 8)
+                self.geometry(f"+{gx}+{gy + int(px(24) * wg.ease_in(i / 8))}")
+                self.update()
+                self.after(16)
+        except tk.TclError:
+            pass
 
     def show(self):
         splash = getattr(self.app, "splash", None)
@@ -1536,8 +1619,11 @@ class Dialog(tk.Toplevel):
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
         x = parent.winfo_rootx() + (parent.winfo_width() - w) // 2
         y = parent.winfo_rooty() + max(0, (parent.winfo_height() - h) // 3)
-        wg.window_liquid_open(self, self.outer, max(0, x), max(0, y), w, h)
-        dark_title_bar(self, D_BG)
+        x, y = max(0, x), max(0, y)
+        if not (wg.motion_on() and self._liquid_open(x, y, w, h)):
+            self.geometry(f"+{x}+{y}")
+            self.deiconify()
+            dark_title_bar(self, D_BG)
         try:
             self.wait_visibility()
             self.grab_set()
@@ -3071,25 +3157,27 @@ class App:
     def show_log(self, on: bool) -> None:
         if on == self.log_visible:
             return
-        holder, full = self.activity_holder, self.activity_w
+        holder, panel, full = self.activity_holder, self.activity, self.activity_w
         self._log_anim += 1
         run = self._log_anim  # a newer open/close takes over from this one
         if on:
             self.activity.unseen_problems = 0
-            holder.configure(width=0 if wg.motion_on() else full)
+            holder.configure(width=full)
             holder.grid(row=1, column=2, sticky="nsew", padx=(0, px(8)), pady=(self.top_gap, 0))
-            if wg.motion_on():  # slides in and sloshes to a stop
-                wg.animate(self.root, 380, lambda t: run == self._log_anim and holder.configure(
-                    width=max(1, int(full * wg.spring(t)))))
+            if wg.motion_on():  # the panel slides in from the edge and sloshes to a stop
+                panel.place_configure(x=full)
+                wg.animate(self.root, 420, lambda t: run == self._log_anim and panel.place_configure(
+                    x=int(full * (1 - wg.spring(t)))))
+            else:
+                panel.place_configure(x=0)
         elif wg.motion_on():
-            start = holder.winfo_width() or full
-
             def gone():
                 if run == self._log_anim:
                     holder.grid_remove()
+                    panel.place_configure(x=0)
 
-            wg.animate(self.root, 220, lambda t: run == self._log_anim and holder.configure(
-                width=max(1, int(start * (1 - wg.ease_in(t))))), gone)
+            wg.animate(self.root, 220, lambda t: run == self._log_anim and panel.place_configure(
+                x=int(full * wg.ease_in(t))), gone)
         else:
             holder.grid_remove()
         self.log_visible = on

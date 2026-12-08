@@ -89,11 +89,17 @@ jobs:
       - name: Window test (Windows)
         if: runner.os == 'Windows'
         run: python tests/gui_test.py
-      - name: Window test (Linux, virtual display)
+      - name: Window test with liquid animations (Windows)
+        if: runner.os == 'Windows'
+        env:
+          MDS_ANIMATE: "1"
+        run: python tests/gui_test.py
+      - name: Window test (Linux, virtual display, with and without animations)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q xvfb
           xvfb-run -a python tests/gui_test.py
+          MDS_ANIMATE=1 xvfb-run -a python tests/gui_test.py
 
   # ---------------------------------------------------------------- Windows
   windows:

@@ -9,6 +9,8 @@ Everything here only touches Tk from the Tk thread.
 from __future__ import annotations
 
 import math
+import os
+import sys
 import time
 import tkinter as tk
 from tkinter import font as tkfont
@@ -204,87 +206,161 @@ def blob_image(w: int, h: int, bg: str, color: str, shapes: Sequence[tuple]):
     return ImageTk.PhotoImage(img.resize((w, h), Image.BILINEAR))
 
 
-def window_liquid_open(win: tk.Toplevel, content: tk.Widget, x: int, y: int, w: int, h: int,
-                       ms: int = 460, done: Optional[Callable[[], None]] = None) -> None:
-    """Show a (withdrawn) window as a drop that falls into place, wobbles and fills
-    out to full size. `content` is held at its final size meanwhile, so nothing
-    re-flows: the growing window simply reveals more of it."""
-    if not motion_on():
-        win.geometry(f"{w}x{h}+{x}+{y}")
-        win.deiconify()
-        if done:
-            done()
-        return
-    manager = content.winfo_manager()
-    info = content.pack_info() if manager == "pack" else None
-    content.pack_forget() if manager == "pack" else None
-    content.place(relx=0.5, rely=0.5, anchor="center", width=w, height=h)
-    try:
-        win.attributes("-alpha", 0.0)
-    except tk.TclError:
-        pass
-    drop = max(18, int(h * 0.08))
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
 
-    def step(t: float) -> None:
+
+def grab_screen(x: int, y: int, w: int, h: int):
+    """A picture of what's on screen in that rectangle, used as the backdrop for
+    pre-rendered animations. None where the screen can't be read without asking
+    (macOS) or reading it fails (Wayland, ChromeOS): animations then fall back."""
+    if Image is None or IS_MAC or w <= 0 or h <= 0:
+        return None
+    try:
+        from PIL import ImageGrab
+
+        if IS_WIN:
+            img = ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True)
+        else:
+            display = os.environ.get("DISPLAY")
+            if not display or not getattr(Image.core, "HAVE_XCB", False):
+                return None
+            img = ImageGrab.grab(bbox=(x, y, x + w, y + h), xdisplay=display)
+        img = img.convert("RGB")
+        if img.size != (w, h) or max(hi for _, hi in img.getextrema()) == 0:
+            return None  # nothing real came back
+        return img
+    except Exception:
+        return None
+
+
+def _round_mask(w: int, h: int, r: float, opacity: float = 1.0):
+    """Anti-aliased rounded-rectangle mask (drawn at 2× and scaled down)."""
+    w, h = max(1, int(w)), max(1, int(h))
+    m = Image.new("L", (w * 2, h * 2), 0)
+    ImageDraw.Draw(m).rounded_rectangle((0, 0, w * 2 - 1, h * 2 - 1), max(0, min(r, w / 2, h / 2)) * 2,
+                                        fill=int(255 * max(0.0, min(1.0, opacity))))
+    return m.resize((w, h), Image.BILINEAR)
+
+
+class Overlay:
+    """A borderless, always-on-top window that plays pre-rendered frames over the
+    app. The real window underneath is never resized while it plays, so nothing
+    re-lays out or flickers: it just appears (or disappears) when the frames end."""
+
+    def __init__(self, master: tk.Misc, x: int, y: int, w: int, h: int, transparent: bool = False):
+        self.top = top = tk.Toplevel(master)
+        top.withdraw()
+        top.overrideredirect(True)
+        bg = T.root  # matches the app if a frame is ever slow to paint
+        if transparent:  # macOS: real see-through window, frames carry their own alpha
+            try:
+                top.attributes("-transparent", True)
+                bg = "systemTransparent"
+            except tk.TclError:
+                pass
+        top.configure(bg=bg)
+        try:
+            top.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        top.geometry(f"{w}x{h}+{x}+{y}")
+        self.c = tk.Canvas(top, width=w, height=h, highlightthickness=0, bd=0, bg=bg)
+        self.c.pack()
+        self.item = self.c.create_image(0, 0, anchor="nw")
+        self.frames: list = []
+
+    def show(self, frame) -> None:
+        self.c.itemconfigure(self.item, image=frame)
+        self.c.image = frame
+        self.top.update_idletasks()
+        self.top.deiconify()
+        self.top.lift()
+        self.top.update_idletasks()
+
+    def play(self, frames: list, ms: int, done: Optional[Callable[[], None]] = None) -> None:
+        self.frames = frames  # keep them alive while they play
+        n = len(frames)
+
+        def step(t: float) -> None:
+            f = frames[min(n - 1, int(t * (n - 1) + 0.5))]
+            self.c.itemconfigure(self.item, image=f)
+
+        animate(self.top, ms, step, done)
+
+    def lift(self) -> None:
+        try:
+            self.top.lift()
+        except tk.TclError:
+            pass
+
+    def fade_away(self, ms: int = 140) -> None:
+        """Dissolve where windows can be see-through (Windows, macOS), otherwise just go."""
+        if not (IS_WIN or IS_MAC):
+            self.close()
+            return
+        try:
+            self.top.attributes("-alpha", 1.0)
+            animate(self.top, ms, lambda t: self.top.attributes("-alpha", max(0.0, 1 - t)), self.close)
+        except tk.TclError:
+            self.close()
+
+    def close(self) -> None:
+        try:
+            self.top.destroy()
+        except tk.TclError:
+            pass
+
+
+def liquid_open_frames(backdrop, box: tuple, fill: str, border: str, n: int = 16) -> list:
+    """Frames of a drop falling into `box` (x, y, w, h inside the backdrop), wobbling
+    and filling out into the panel's exact rectangle."""
+    bx, by, w, h = box
+    fill_rgb, border_rgb = _rgb(fill), _rgb(border)
+    drop = max(18, int(h * 0.08))
+    frames = []
+    for i in range(n):
+        t = i / (n - 1)
         e = spring(t)
         wob = wobble(t, 0.07)
-        cw = max(60, int(w * (0.62 + 0.38 * e + wob)))
-        ch = max(40, int(h * (0.62 + 0.38 * e - wob)))
+        cw = max(24, int(w * (0.5 + 0.5 * e + wob)))
+        ch = max(24, int(h * (0.5 + 0.5 * e - wob)))
         fall = (1 - ease_out(min(1.0, t * 1.7))) * drop
-        win.geometry(f"{cw}x{ch}+{x + (w - cw) // 2}+{int(y + (h - ch) / 2 - fall)}")
-        try:
-            win.attributes("-alpha", min(1.0, t * 2.6))
-        except tk.TclError:
-            pass
-
-    def finish() -> None:
-        try:
-            win.geometry(f"{w}x{h}+{x}+{y}")
-            content.place_forget()
-            if info is not None:
-                info.pop("in", None)
-                content.pack(**info)
-            win.attributes("-alpha", 1.0)
-        except tk.TclError:
-            pass
-        if done:
-            done()
-
-    step(0.0)
-    win.deiconify()
-    animate(win, ms, step, finish)
+        r = (min(cw, ch) / 2) * (1 - ease_out(t)) ** 1.6
+        cx, cy = bx + w / 2, by + h / 2 - fall
+        x0, y0 = int(cx - cw / 2), int(cy - ch / 2)
+        frame = backdrop.copy()
+        if frame.mode == "RGBA":
+            fill_c, border_c = fill_rgb + (255,), border_rgb + (255,)
+        else:
+            fill_c, border_c = fill_rgb, border_rgb
+        frame.paste(Image.new(frame.mode, (cw, ch), border_c), (x0, y0), _round_mask(cw, ch, r))
+        if cw > 4 and ch > 4:
+            frame.paste(Image.new(frame.mode, (cw - 2, ch - 2), fill_c), (x0 + 1, y0 + 1),
+                        _round_mask(cw - 2, ch - 2, max(0.0, r - 1)))
+        frames.append(ImageTk.PhotoImage(frame))
+    return frames
 
 
-def window_liquid_close(win: tk.Toplevel, content: tk.Widget, done: Callable[[], None], ms: int = 230) -> None:
-    """Drain a window away: it narrows a little, drips downwards and fades out."""
-    try:
-        win.update_idletasks()
-        w, h = win.winfo_width(), win.winfo_height()
-        x, y = win.winfo_rootx(), win.winfo_rooty()
-        geo = win.geometry()  # "WxH+X+Y": the position the window manager uses
-        x, y = int(geo.split("+")[1]), int(geo.split("+")[2])
-    except (tk.TclError, ValueError, IndexError):
-        done()
-        return
-    if not motion_on() or w < 20 or h < 20:
-        done()
-        return
-    if content.winfo_manager() == "pack":
-        content.pack_forget()
-    content.place(relx=0.5, rely=0.0, anchor="n", width=w, height=h)
+def liquid_close_frames(backdrop, snap, at: tuple, n: int = 10) -> list:
+    """Frames of a window (its picture `snap`, placed at `at` in the backdrop)
+    narrowing, rounding off like a drop and draining downwards until it's gone."""
+    ax, ay = at
+    w, h = snap.size
     slide = max(30, int(h * 0.12))
-
-    def step(t: float) -> None:
+    frames = []
+    for i in range(n):
+        t = i / (n - 1)
         e = ease_in(t)
-        cw = max(40, int(w * (1 - 0.08 * e)))
-        ch = max(30, int(h * (1 - 0.22 * e)))
-        win.geometry(f"{cw}x{ch}+{x + (w - cw) // 2}+{int(y + e * slide)}")
-        try:
-            win.attributes("-alpha", max(0.0, 1 - t ** 1.4))
-        except tk.TclError:
-            pass
-
-    animate(win, ms, step, done)
+        sw, sh = max(2, int(w * (1 - 0.1 * e))), max(2, int(h * (1 - 0.25 * e)))
+        frame = backdrop.copy()
+        opacity = 1 - t ** 1.3
+        if opacity > 0.01:
+            piece = snap if (sw, sh) == (w, h) else snap.resize((sw, sh), Image.BILINEAR)
+            r = min(sw, sh) * 0.22 * e
+            frame.paste(piece, (ax + (w - sw) // 2, ay + int(e * slide)), _round_mask(sw, sh, r, opacity))
+        frames.append(ImageTk.PhotoImage(frame))
+    return frames
 
 
 # Drive tiles: (top colour, bottom colour, glyph colour) for each kind of drive.
@@ -1211,16 +1287,15 @@ def popup_menu(anchor: tk.Misc, items: Sequence, x: Optional[int] = None, y: Opt
             except tk.TclError:
                 pass
 
-        if motion_on() and not callback:  # dismissed: draw back up like a drop
+        if motion_on() and not callback:  # dismissed: lifts away and fades
             try:
-                h0, w0 = top.winfo_height(), top.winfo_width()
                 gx, gy = top.winfo_rootx(), top.winfo_rooty()
 
-                def shrink(t):
-                    top.geometry(f"{w0}x{max(2, int(h0 * (1 - ease_in(t))))}+{gx}+{gy}")
+                def lift_away(t):
+                    top.geometry(f"+{gx}+{int(gy - px(6) * ease_in(t))}")
                     top.attributes("-alpha", max(0.0, 1 - t))
 
-                animate(top, 140, shrink, gone)
+                animate(top, 130, lift_away, gone)
             except tk.TclError:
                 gone()
         else:
@@ -1271,35 +1346,25 @@ def popup_menu(anchor: tk.Misc, items: Sequence, x: Optional[int] = None, y: Opt
     x = max(0, min(x, sw - w - 4))
     if y + h > sh - 40:
         y = max(0, (anchor.winfo_rooty() - h - px(4)) if anchor is not root else sh - h - 40)
-    if motion_on():  # drips open from the top edge and wobbles to its full height
+    top.geometry(f"{w}x{h}+{x}+{y}")
+    if motion_on():  # drips down into place and fades in: it only moves, never re-lays out
+        drip = px(10)
         try:
             top.attributes("-alpha", 0.0)
         except tk.TclError:
             pass
-        body.pack_forget()
-        body.place(x=0, y=0, width=w - 2, height=h - 2)
 
-        def grow(t):
-            e = spring(t)
-            top.geometry(f"{w}x{max(4, int(h * min(1.08, e)))}+{x}+{y}")
+        def drop_in(t):
+            top.geometry(f"+{x}+{int(y - drip * (1 - spring(t)))}")
             try:
-                top.attributes("-alpha", min(1.0, t * 3))
+                top.attributes("-alpha", min(1.0, t * 2.5))
             except tk.TclError:
                 pass
 
-        def grown():
-            try:
-                top.geometry(f"{w}x{h}+{x}+{y}")
-                body.place_forget()
-                body.pack(fill="both", expand=True)
-            except tk.TclError:
-                pass
-
-        grow(0.0)
+        drop_in(0.0)
         top.deiconify()
-        animate(top, 420, grow, grown)
+        animate(top, 320, drop_in)
     else:
-        top.geometry(f"{w}x{h}+{x}+{y}")
         top.deiconify()
     top.lift()
 

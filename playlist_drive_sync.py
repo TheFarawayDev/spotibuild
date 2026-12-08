@@ -75,6 +75,7 @@ LOOKUP_MODES = {
 
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.8.2", "Wellspring", "Smoother animations: every frame is drawn ahead, so windows never glitch while they move"),
     ("1.8.1", "Meniscus", "Liquid animations: windows, menus and notices drop in, fill out and drain away"),
     ("1.8.0", "Tradewind", "Updates itself: new versions download in the background and install on restart"),
     ("1.7.1", "Lagoon", "A new startup animation with a loading bar that follows real progress"),
@@ -104,7 +105,7 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.8.1"  # the release workflow stamps this from the git tag
+VERSION = "1.8.2"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
