@@ -90,19 +90,19 @@ _cache: dict[tuple, object] = {}
 
 
 def _remember(key, photo):
-    if len(_cache) > 600:
-        _cache.clear()
+    # Never cleared: a canvas only shows an image while something holds on to it.
     _cache[key] = photo
     return photo
 
 
 def round_image(w: int, h: int, r: int, fill: str, bg: str, outline: Optional[str] = None,
-                width: int = 0):
-    """A rounded rectangle of size w×h on a solid background, or None without Pillow."""
+                width: int = 0, cache: bool = True):
+    """A rounded rectangle of size w×h on a solid background, or None without Pillow.
+    cache=False for shapes whose size keeps changing (progress, scroll thumbs)."""
     if Image is None or w < 2 or h < 2:
         return None
     key = ("rr", w, h, r, fill, bg, outline, width)
-    if key in _cache:
+    if cache and key in _cache:
         return _cache[key]
     s = 4
     img = Image.new("RGB", (w * s, h * s), bg)
@@ -114,7 +114,8 @@ def round_image(w: int, h: int, r: int, fill: str, bg: str, outline: Optional[st
         d.rounded_rectangle((i, i, w * s - 1 - i, h * s - 1 - i), max(0, (r - width)) * s, fill=fill)
     else:
         d.rounded_rectangle((0, 0, w * s - 1, h * s - 1), r * s, fill=fill)
-    return _remember(key, ImageTk.PhotoImage(img.resize((w, h), Image.LANCZOS)))
+    photo = ImageTk.PhotoImage(img.resize((w, h), Image.LANCZOS))
+    return _remember(key, photo) if cache else photo
 
 
 def circle_image(d: int, fill: str, bg: str, ring: Optional[str] = None, ring_w: int = 0,
@@ -258,6 +259,240 @@ def icon_usb(c, cx, cy, s, color, accent=None):
     c.create_rectangle(cx - s * 0.32, cy - s * 0.2, cx + s * 0.32, cy + s * 0.5, fill=accent, outline="")
 
 
+def icon_check(c, cx, cy, s, color):
+    w = max(2, s // 7)
+    c.create_line(cx - s * 0.38, cy + s * 0.02, cx - s * 0.1, cy + s * 0.3, cx + s * 0.4, cy - s * 0.3,
+                  fill=color, width=w, capstyle="round", joinstyle="round")
+
+
+def icon_alert(c, cx, cy, s, color):
+    w = max(2, s // 7)
+    c.create_line(cx, cy - s * 0.4, cx, cy + s * 0.08, fill=color, width=w, capstyle="round")
+    d = w * 1.1
+    c.create_oval(cx - d / 2, cy + s * 0.32 - d / 2, cx + d / 2, cy + s * 0.32 + d / 2, fill=color, outline=color)
+
+
+class _PilPen:
+    """Lets the icon functions above draw into a Pillow image (anti-aliased),
+    using the same calls they make on a Tk canvas."""
+
+    def __init__(self, draw, k: float, ox: float, oy: float):
+        self.d, self.k, self.ox, self.oy = draw, k, ox, oy
+
+    def _p(self, coords):
+        return [((coords[i] + self.ox) * self.k, (coords[i + 1] + self.oy) * self.k) for i in range(0, len(coords), 2)]
+
+    def _cap(self, pt, width, color):
+        r = width * self.k / 2
+        self.d.ellipse((pt[0] - r, pt[1] - r, pt[0] + r, pt[1] + r), fill=color)
+
+    def create_line(self, *coords, fill=None, width=1, capstyle=None, joinstyle=None, **_):
+        pts = self._p(coords)
+        self.d.line(pts, fill=fill, width=max(1, int(round(width * self.k))), joint="curve")
+        if capstyle == "round" or joinstyle == "round":
+            for pt in (pts if joinstyle == "round" else (pts[0], pts[-1])):
+                self._cap(pt, width, fill)
+
+    def create_polygon(self, *coords, fill=None, outline=None, **_):
+        self.d.polygon(self._p(coords), fill=fill, outline=outline)
+
+    def create_oval(self, x0, y0, x1, y1, fill=None, outline=None, width=1, **_):
+        (a, b), (c, d) = self._p((x0, y0, x1, y1))
+        self.d.ellipse((a, b, c, d), fill=fill, outline=outline if not fill else None,
+                       width=max(1, int(round(width * self.k))))
+
+    def create_rectangle(self, x0, y0, x1, y1, fill=None, outline=None, **_):
+        (a, b), (c, d) = self._p((x0, y0, x1, y1))
+        self.d.rectangle((a, b, c, d), fill=fill or None, outline=outline or None)
+
+    def create_arc(self, x0, y0, x1, y1, start=0, extent=90, outline=None, width=1, **_):
+        (a, b), (c, d) = self._p((x0, y0, x1, y1))
+        # Tk measures angles counter-clockwise, Pillow clockwise.
+        self.d.arc((a, b, c, d), -(start + extent), -start, fill=outline, width=max(1, int(round(width * self.k))))
+
+
+def draw_icon(c: tk.Canvas, fn: Callable, cx: float, cy: float, s: float, color: str, bg: str, **kw) -> None:
+    """Draws an icon function smoothly (via Pillow) on a canvas; falls back to plain lines."""
+    if Image is None or s < 4:
+        fn(c, cx, cy, s, color, **kw)
+        return
+    size = int(s * 1.5) + 4
+    key = ("icon", fn.__name__, size, round(s, 1), color, bg, tuple(sorted(kw.items())))
+    photo = _cache.get(key)
+    if photo is None:
+        k = 4
+        img = Image.new("RGB", (size * k, size * k), bg)
+        fn(_PilPen(ImageDraw.Draw(img), k, size / 2 - 0, size / 2 - 0), 0, 0, s, color, **kw)
+        photo = _remember(key, ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS)))
+    c.create_image(int(round(cx)), int(round(cy)), image=photo, anchor="center", tags="shape")
+
+
+# --------------------------------------------------------------------------
+# Status lights (a coloured dot with a soft glow; can pulse while working)
+# --------------------------------------------------------------------------
+
+def glow_image(d: int, color: str, bg: str, strength: float):
+    """A dot of diameter d with a blurred halo, on a square of side ~2.6·d."""
+    if Image is None:
+        return None
+    strength = round(strength, 2)
+    side = int(d * 2.6) | 1
+    key = ("glow", d, color, bg, strength)
+    if key in _cache:
+        return _cache[key]
+    from PIL import ImageFilter
+
+    k = 4
+    S = side * k
+    halo = Image.new("L", (S, S), 0)
+    r = d * k * 0.85
+    ImageDraw.Draw(halo).ellipse((S / 2 - r, S / 2 - r, S / 2 + r, S / 2 + r), fill=int(255 * strength))
+    halo = halo.filter(ImageFilter.GaussianBlur(d * k * 0.38))
+    img = Image.composite(Image.new("RGB", (S, S), color), Image.new("RGB", (S, S), bg), halo)
+    rd = d * k / 2
+    ImageDraw.Draw(img).ellipse((S / 2 - rd, S / 2 - rd, S / 2 + rd, S / 2 + rd), fill=color)
+    return _remember(key, ImageTk.PhotoImage(img.resize((side, side), Image.LANCZOS)))
+
+
+class StatusLight(tk.Canvas):
+    """A status light: green ready, orange recommended, red missing, grey idle.
+    pulse=True breathes the glow while something is in progress."""
+
+    STEPS = 18
+
+    def __init__(self, parent, bg: Optional[str] = None, size: int = 8, color: str = T.faint, glow: bool = True):
+        self.d = px(size)
+        self.bgc = bg or parent.cget("bg")
+        self.color, self.glow, self.pulsing, self.phase, self._job = color, glow, False, 0, None
+        self.side = (int(self.d * 2.6) | 1) if glow else self.d
+        super().__init__(parent, width=self.side, height=self.side, bg=self.bgc, highlightthickness=0, bd=0)
+        self.redraw()
+
+    def redraw(self) -> None:
+        try:
+            self.delete("all")
+        except tk.TclError:
+            return
+        if self.glow and self.color != T.faint:
+            import math
+
+            wave = 0.5 - 0.5 * math.cos(2 * math.pi * self.phase / self.STEPS) if self.pulsing else 0.65
+            img = glow_image(self.d, self.color, self.bgc, 0.3 + 0.6 * wave)
+            if img is not None:
+                self.create_image(self.side // 2, self.side // 2, image=img)
+                return
+        draw_circle(self, self.side / 2, self.side / 2, self.d, self.color, self.bgc)
+
+    def set(self, color: str, pulse: bool = False) -> None:
+        self.color = color
+        if pulse != self.pulsing:
+            self.pulsing = pulse
+            if pulse and self._job is None:
+                self._tick()
+        self.redraw()
+
+    def _tick(self) -> None:
+        if not self.pulsing:
+            self._job = None
+            return
+        try:
+            self.phase = (self.phase + 1) % self.STEPS
+            self.redraw()
+            self._job = self.after(80, self._tick)
+        except tk.TclError:
+            self._job = None
+
+    def configure(self, cnf=None, **kw):
+        if "fg" in kw:
+            self.color = kw.pop("fg")
+            self.redraw()
+        if "bg" in kw:
+            self.bgc = kw["bg"]
+        result = super().configure(cnf, **kw) if (cnf or kw) else None
+        if "bg" in kw:
+            self.redraw()
+        return result
+
+    config = configure
+
+
+# --------------------------------------------------------------------------
+# Thin scrollbar (rounded thumb, hidden when everything fits)
+# --------------------------------------------------------------------------
+
+class ThinScrollbar(tk.Canvas):
+    """Drop-in for ttk.Scrollbar(orient="vertical") with a slim rounded thumb."""
+
+    def __init__(self, parent, command: Optional[Callable] = None, bg: Optional[str] = None, width: int = 12):
+        self.bgc = bg or parent.cget("bg")
+        super().__init__(parent, width=px(width), bg=self.bgc, highlightthickness=0, bd=0)
+        self.command = command
+        self.first, self.last = 0.0, 1.0
+        self.hover = False
+        self.drag: Optional[tuple[int, float]] = None
+        self._img = None
+        self.bind("<Configure>", lambda e: self.redraw())
+        self.bind("<Enter>", lambda e: self._hover(True))
+        self.bind("<Leave>", lambda e: self._hover(False))
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<B1-Motion>", self._motion)
+        self.bind("<ButtonRelease-1>", lambda e: (setattr(self, "drag", None), self.redraw()))
+
+    def _hover(self, on: bool) -> None:
+        self.hover = on
+        self.redraw()
+
+    def set(self, first, last) -> None:
+        self.first, self.last = float(first), float(last)
+        self.redraw()
+
+    def get(self):
+        return self.first, self.last
+
+    def _thumb(self) -> tuple[int, int]:
+        h = max(1, self.winfo_height())
+        y0, y1 = self.first * h, self.last * h
+        minimum = px(28)
+        if y1 - y0 < minimum:
+            mid = (y0 + y1) / 2
+            y0 = max(0, min(h - minimum, mid - minimum / 2))
+            y1 = y0 + minimum
+        return int(y0), int(y1)
+
+    def redraw(self) -> None:
+        try:
+            self.delete("all")
+        except tk.TclError:
+            return
+        if self.last - self.first >= 0.999:
+            return
+        w = self.winfo_width()
+        y0, y1 = self._thumb()
+        tw = px(8) if (self.hover or self.drag) else px(6)
+        color = "#a7a7a7" if self.drag else "#7c7c7c" if self.hover else "#4d4d4d"
+        x0 = (w - tw) // 2
+        self._img = round_image(tw, max(2, y1 - y0 - px(2)), tw // 2, color, self.bgc, cache=False)
+        if self._img is not None:
+            self.create_image(x0, y0 + px(1), image=self._img, anchor="nw")
+        else:
+            self.create_rectangle(x0, y0, x0 + tw, y1, fill=color, outline="")
+
+    def _press(self, e) -> None:
+        if not self.command:
+            return
+        y0, y1 = self._thumb()
+        if y0 <= e.y <= y1:
+            self.drag = (e.y, self.first)
+            self.redraw()
+        else:
+            self.command("scroll", -1 if e.y < y0 else 1, "pages")
+
+    def _motion(self, e) -> None:
+        if self.drag and self.command:
+            start_y, start_first = self.drag
+            self.command("moveto", start_first + (e.y - start_y) / max(1, self.winfo_height()))
+
+
 # --------------------------------------------------------------------------
 # Rounded panels
 # --------------------------------------------------------------------------
@@ -363,13 +598,15 @@ class PillButton(tk.Canvas):
 
     def __init__(self, parent, text: str = "", command: Optional[Callable] = None, kind: str = "secondary",
                  size: str = "md", icon: Optional[Callable] = None, width: Optional[int] = None,
-                 bg: Optional[str] = None, tooltip_text: str = ""):
+                 bg: Optional[str] = None, tooltip_text: str = "", grow_only: bool = False):
+        """grow_only: the button never shrinks when its text changes (no jitter for countdowns)."""
+        self.grow_only = grow_only
         self.style_ = dict(STYLES[kind])
         self.kind = kind
         self.h = px(SIZES[size])
         self.bgc = bg or parent.cget("bg")
         self._text, self._command, self.icon = text, command, icon
-        self._disabled = self._hover = self._pressed = False
+        self._disabled = self._hover = self._pressed = self._focus = False
         self._fixed_width = width
         super().__init__(parent, height=self.h, width=self._natural_width(), bg=self.bgc,
                          highlightthickness=0, bd=0, cursor="hand2", takefocus=1)
@@ -380,6 +617,8 @@ class PillButton(tk.Canvas):
         self.bind("<Configure>", lambda e: self.redraw())
         self.bind("<Return>", lambda e: self.invoke())
         self.bind("<space>", lambda e: self.invoke())
+        self.bind("<FocusIn>", lambda e: (setattr(self, "_focus", True), self.redraw()))
+        self.bind("<FocusOut>", lambda e: (setattr(self, "_focus", False), self.redraw()))
         self.redraw()
 
     # sizing / drawing
@@ -414,13 +653,17 @@ class PillButton(tk.Canvas):
             outline = blend(outline, self.bgc, 0.5) if outline else None
         if self._pressed and fill:
             fill = blend(fill, "#000000", 0.12)
+        ring = self._focus and not self._disabled  # keyboard focus ring
         if st.get("circle"):
-            if fill:
-                draw_circle(self, w / 2, h / 2, h, fill, self.bgc)
+            if fill or ring:
+                draw_circle(self, w / 2, h / 2, h, fill or self.bgc, self.bgc,
+                            ring=T.text if ring else None, ring_w=px(2) if ring else 0)
         else:
             r = st.get("radius", h // 2)
             r = px(r) if "radius" in st else r
-            if fill:
+            if ring:
+                draw_round(self, 0, 0, w, h, r, fill or self.bgc, self.bgc, T.text, max(1, px(2)))
+            elif fill:
                 draw_round(self, 0, 0, w, h, r, fill, self.bgc)
             elif outline:
                 draw_round(self, 0, 0, w, h, r, self.bgc, self.bgc, outline, max(1, px(1)))
@@ -432,7 +675,7 @@ class PillButton(tk.Canvas):
         total = (isz if self.icon else 0) + gap + tw
         x = px(14) if align == "w" else (w - total) / 2
         if self.icon:
-            self.icon(self, x + isz / 2, h / 2, isz, fg)
+            draw_icon(self, self.icon, x + isz / 2, h / 2, isz, fg, fill or self.bgc)
             x += isz + gap
         if self._text:
             self.create_text(x, h / 2, text=self._text, fill=fg, font=f, anchor="w")
@@ -482,7 +725,10 @@ class PillButton(tk.Canvas):
             self.bgc = kw["bg"]
         result = tk.Canvas.configure(self, cnf, **kw) if (cnf or kw) else None
         if resize and not self._fixed_width:
-            tk.Canvas.configure(self, width=self._natural_width())
+            width = self._natural_width()
+            if self.grow_only:
+                width = max(width, int(tk.Canvas.cget(self, "width")))
+            tk.Canvas.configure(self, width=width)
         if resize or "bg" in kw:
             self.redraw()
         return result
@@ -720,7 +966,8 @@ class Dropdown(tk.Canvas):
             fill, fg = blend(T.raised, self.bgc, 0.4), T.faint
         draw_round(self, 0, 0, self.wd, self.h, px(6), fill, self.bgc)
         self.create_text(px(12), self.h / 2, text=self.var.get(), fill=fg, font=F.get("body"), anchor="w")
-        icon_chevron(self, self.wd - px(16), self.h / 2, px(12), T.muted if not self._disabled else T.faint)
+        draw_icon(self, icon_chevron, self.wd - px(16), self.h / 2, px(12), T.muted if not self._disabled else T.faint,
+                  fill)
 
     def open(self) -> None:
         if self._disabled:
@@ -762,7 +1009,8 @@ class InputBox(Rounded):
         if icon:
             c = tk.Canvas(self, width=px(30), height=px(34), bg=fill, highlightthickness=0, bd=0)
             c.pack(side="left", padx=(px(6), 0))
-            icon(c, px(16), px(17), px(14), T.muted)
+            draw_icon(c, icon, px(16), px(17), px(14), T.muted, fill)
+            self.icon_canvas = c
         self.entry = tk.Entry(self, textvariable=self.var, show=show, bg=fill, fg=T.text, relief="flat",
                               insertbackground=T.text, highlightthickness=0, bd=0, font=F.get("body"),
                               width=width, selectbackground="#3e6e4e", selectforeground=T.text)
@@ -801,21 +1049,26 @@ class InputBox(Rounded):
 class Tabs(tk.Frame):
     """Chip-style tabs (like Spotify's filter chips) switching between pages."""
 
-    def __init__(self, parent, names: Sequence[str], bg: Optional[str] = None):
+    def __init__(self, parent, names: Sequence[str], bg: Optional[str] = None,
+                 page_parent: Optional[tk.Misc] = None, on_select: Optional[Callable] = None):
+        """page_parent: where the pages live (e.g. a scrolling area below the chips)."""
         bg = bg or parent.cget("bg")
         super().__init__(parent, bg=bg)
         bar = tk.Frame(self, bg=bg)
         bar.pack(fill="x", pady=(0, px(12)))
-        self.pages, self.chips = [], []
+        self.pages, self.chips, self.on_select, self.index = [], [], on_select, 0
         for i, name in enumerate(names):
             chip = PillButton(bar, name, lambda i=i: self.select(i), kind="chip", size="sm", bg=bg)
             chip.pack(side="left", padx=(0, px(8)))
             self.chips.append(chip)
-            page = tk.Frame(self, bg=bg)
+            page = tk.Frame(page_parent or self, bg=bg)
             self.pages.append(page)
         self.select(0)
 
     def select(self, index: int) -> None:
+        self.index = index
+        if self.on_select:
+            self.on_select(index)
         for i, (chip, page) in enumerate(zip(self.chips, self.pages)):
             chip.configure(kind="chip_on" if i == index else "chip")
             if i == index:
@@ -831,7 +1084,7 @@ class ProgressLine(tk.Canvas):
         self.bgc = bg or parent.cget("bg")
         self.th = px(height)
         super().__init__(parent, height=self.th + px(6), bg=self.bgc, highlightthickness=0, bd=0)
-        self.value, self.anim, self.pos = 0.0, None, 0
+        self.value, self.anim, self.pos, self._imgs = 0.0, None, 0, []
         self.bind("<Configure>", lambda e: self.redraw())
 
     def configure(self, cnf=None, **kw):
@@ -845,17 +1098,25 @@ class ProgressLine(tk.Canvas):
 
     config = configure
 
-    def _line(self, x0, x1, color):
+    def _line(self, x0, x1, color, under=None):
         y = self.winfo_height() / 2
-        self.create_line(x0, y, max(x0 + 0.1, x1), y, fill=color, width=self.th, capstyle="round")
+        x0, x1 = int(x0), int(max(x0 + self.th, x1))
+        img = round_image(x1 - x0, self.th, self.th // 2, color, under or self.bgc, cache=False)
+        if img is None:
+            self.create_line(x0, y, x1, y, fill=color, width=self.th, capstyle="round")
+            return
+        self._imgs.append(img)
+        self.create_image(x0, int(y - self.th / 2), image=img, anchor="nw")
 
     def redraw(self):
         self.delete("all")
+        self._imgs = []
         w = self.winfo_width()
-        pad = self.th
-        self._line(pad, w - pad, "#4d4d4d")
+        if w < 4:
+            return
+        self._line(0, w, "#4d4d4d")
         if self.anim is None and self.value > 0:
-            self._line(pad, pad + (w - 2 * pad) * min(100.0, self.value) / 100, T.accent)
+            self._line(0, (w * min(100.0, self.value) / 100), T.accent, "#4d4d4d")
 
     def start(self, _interval=None):
         if self.anim is None:
@@ -866,8 +1127,11 @@ class ProgressLine(tk.Canvas):
         seg = w // 5
         self.pos = (self.pos + max(4, w // 90)) % (w + seg)
         self.delete("all")
-        self._line(self.th, w - self.th, "#4d4d4d")
-        self._line(max(self.th, self.pos - seg), min(w - self.th, self.pos), T.accent)
+        self._imgs = []
+        self._line(0, w, "#4d4d4d")
+        a, b = max(0, self.pos - seg), min(w, self.pos)
+        if b - a > self.th:
+            self._line(a, b, T.accent, "#4d4d4d")
         self.anim = self.after(16, self._tick)
 
     def stop(self):

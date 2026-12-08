@@ -63,6 +63,17 @@ def main() -> int:
             return
         s = state["step"]
         if s == 0:
+            if app.chrome:  # Windows: the app's own title bar can maximise and restore
+                before = root.winfo_width()
+                app.chrome.toggle_maximize()
+                root.update()
+                check(app.chrome.maximized and root.winfo_width() >= before, "maximise should grow the window")
+                app.chrome.toggle_maximize()
+                root.update()
+                check(not app.chrome.maximized, "second click should restore the window")
+            app.fit_columns(400)  # narrow window: the "removed" column steps aside
+            check("removed" not in app.tree.cget("displaycolumns"), "narrow table should hide a column")
+            app.fit_columns(1200)
             plist.write_text(json.dumps([song(1), song(2), song(3)]))
             app.start_sync(None)
         elif s == 1:

@@ -36,4 +36,6 @@ Shoot "syncing" 6 ($fakeTools + @{ MDS_DEMO_DIALOG = "syncing" })
 Shoot "add" 7 ($fakeTools + @{ MDS_DEMO_DIALOG = "add" })
 Shoot "prune" 6 ($fakeTools + @{ MDS_DEMO_DIALOG = "prune" })
 Shoot "settings" 6 ($fakeTools + @{ MDS_DEMO_DIALOG = "settings" })
+Shoot "settings-pc" 6 ($fakeTools + @{ MDS_DEMO_DIALOG = "settings-pc" })
+Shoot "menu" 6 ($fakeTools + @{ MDS_DEMO_DIALOG = "menu" })
 Shoot "setup" 8 @{ MDS_SHOW_SETUP = "1"; MUSICDRIVESYNC_SPOTDL = "C:\nonexistent\spotdl.exe" }
