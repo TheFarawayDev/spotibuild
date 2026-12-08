@@ -1,9 +1,14 @@
 # Tests MusicDriveSync, builds it for Windows and Linux with PyInstaller,
-# checks the built apps really start, and packages MusicDriveSync-Bundle.zip.
+# checks the built apps really start, packages MusicDriveSync-Bundle.zip,
+# and publishes it on the Releases page.
 #
-#   push to main / pull request  -> test + build + bundle (zip on the run page)
-#   push a tag like v1.2.0       -> same, and the zip is attached to a GitHub Release
-#   "Run workflow" button        -> same as a push
+#   push to main      -> test, build, bundle, and publish a Release for the
+#                        version in playlist_drive_sync.py (VERSION = "x.y.z")
+#                        if that version has no release yet. To ship a new
+#                        release, bump VERSION and push.
+#   push a tag v1.2.3 -> same, released under that tag
+#   pull request      -> test, build, bundle only (zip on the run page)
+#   "Run workflow"    -> same as a push to the chosen branch
 
 name: Build release bundle
 
@@ -15,7 +20,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # needed to create the GitHub Release on tag pushes
+  contents: write   # needed to create tags and GitHub Releases
 
 jobs:
   test:
@@ -26,8 +31,8 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -64,8 +69,8 @@ jobs:
             artifact: bin-linux
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -101,7 +106,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q xvfb
           tests/screenshot_linux.sh dist/MusicDriveSync
 
-      - name: Built app finds a real spotDL + FFmpeg install
+      - name: Built app finds a real spotDL, FFmpeg and Deno install
         shell: bash
         run: |
           python -m pip install spotdl
@@ -110,7 +115,7 @@ jobs:
           ./dist/${{ matrix.binary }} --check --no-color
 
       - name: Upload app
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/${{ matrix.binary }}
@@ -118,32 +123,35 @@ jobs:
 
       - name: Upload screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: screenshots-${{ runner.os }}
           path: screenshots/
           if-no-files-found: ignore
 
-      # Informational only: YouTube sometimes blocks cloud machines.
-      - name: Live download test with spotDL (best effort)
-        continue-on-error: true
-        timeout-minutes: 8
+      # Informational only. YouTube often blocks downloads from cloud machines
+      # like these runners, so this never fails the build; it leaves a note.
+      - name: Live download check (informational)
         shell: bash
+        timeout-minutes: 8
         run: |
-          mkdir live && cd live
-          spotdl download "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT" --format mp3 --simple-tui
-          ls -la
-          ls *.mp3
+          mkdir -p live && cd live
+          spotdl download "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT" --format mp3 --simple-tui || true
+          if ls *.mp3 >/dev/null 2>&1; then
+            echo "::notice title=Live download (${{ runner.os }})::A real song downloaded and converted on this runner."
+          else
+            echo "::notice title=Live download (${{ runner.os }})::YouTube refused the download from this cloud runner (common for data-center IPs). This doesn't affect the build."
+          fi
 
   bundle:
-    name: Package MusicDriveSync-Bundle.zip
+    name: Package and release
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download apps
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: bin-*
           path: artifacts
@@ -162,16 +170,42 @@ jobs:
           (cd bundle && zip -r -9 ../MusicDriveSync-Bundle.zip MusicDriveSync)
           unzip -l MusicDriveSync-Bundle.zip
 
+      # Uploaded as the zip itself (no zip-inside-a-zip on the run page).
       - name: Upload bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: MusicDriveSync-Bundle
           path: MusicDriveSync-Bundle.zip
+          archive: false
           if-no-files-found: error
 
-      - name: Attach to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+      - name: Decide release version
+        id: release
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="v$(sed -n 's/^VERSION = "\([^"]*\)".*/\1/p' playlist_drive_sync.py)"
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              echo "::notice title=No new release::$tag is already released. Bump VERSION in playlist_drive_sync.py to publish a new one."
+              exit 0
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        if: steps.release.outputs.tag != ''
+        uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ steps.release.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: MusicDriveSync ${{ steps.release.outputs.tag }}
           files: MusicDriveSync-Bundle.zip
+          make_latest: true
           generate_release_notes: true
+          body: |
+            **Download `MusicDriveSync-Bundle.zip` below.** It has the Windows app, the Linux app (with `install.sh` for your app menu) and a README.
+
+            - **Windows:** unzip, double-click `Windows/MusicDriveSync.exe`. If SmartScreen appears, choose *More info → Run anyway*.
+            - **Linux:** unzip, run `Linux/install.sh` once, then open MusicDriveSync from your app menu.
+            - First run: the app's **Setup & tools** screen installs spotDL, FFmpeg and Deno for you.

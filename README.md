@@ -18,12 +18,11 @@ Get `MusicDriveSync-Bundle.zip` from the [Releases](../../releases) page (or fro
 
 ## Make a release
 
-```bash
-git tag v1.2.0 && git push origin v1.2.0
-```
-
-The workflow tests everything on Windows and Linux, builds both apps, checks that the built
-windows open (screenshots are saved as artifacts), and attaches the zip to a GitHub Release.
+Bump `VERSION` in `playlist_drive_sync.py` (e.g. `"1.2.0"`) and push to `main`. The workflow tests
+everything on Windows and Linux, builds both apps, checks that the built windows open, and publishes
+**MusicDriveSync v1.2.0** on the Releases page with the zip attached. Pushes that don't change the
+version still build the zip (on the Actions run page) without making a new release. Pushing a tag
+such as `v1.2.0` also works.
 
 ## Run from source
 
