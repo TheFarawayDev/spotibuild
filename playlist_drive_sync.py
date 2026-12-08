@@ -112,6 +112,15 @@ def _augment_path() -> None:
 
 _augment_path()
 
+# A frozen Linux build points LD_LIBRARY_PATH at its own bundled libraries.
+# Programs we start (spotDL's Python, FFmpeg, apt...) must use the system's
+# libraries instead, or they can crash on some distros (e.g. Ubuntu 22.04).
+if FROZEN and IS_LINUX:
+    if "LD_LIBRARY_PATH_ORIG" in os.environ:
+        os.environ["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH_ORIG"]
+    else:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+
 # Spotify playlist URLs, including /intl-xx/ and spotify:playlist: URIs.
 PLAYLIST_RE = re.compile(
     r"(?:open\.spotify\.com/(?:[a-z-]+/)?playlist/|spotify:playlist:)([A-Za-z0-9]{22})"
