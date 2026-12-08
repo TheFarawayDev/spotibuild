@@ -12,7 +12,7 @@ $py = (Get-Command python).Source
 $fake = (Resolve-Path tests/fake_spotdl.py).Path
 
 function Shoot([string]$name, [int]$wait, [hashtable]$vars) {
-    foreach ($k in @("MDS_DEMO_DIALOG", "MDS_SHOW_SETUP", "MUSICDRIVESYNC_SPOTDL", "MUSICDRIVESYNC_FFMPEG")) {
+    foreach ($k in @("MDS_DEMO_DIALOG", "MDS_SHOW_SETUP", "MDS_SPLASH", "MUSICDRIVESYNC_SPOTDL", "MUSICDRIVESYNC_FFMPEG")) {
         Remove-Item "Env:$k" -ErrorAction SilentlyContinue
     }
     foreach ($k in $vars.Keys) { Set-Item "Env:$k" $vars[$k] }
@@ -31,6 +31,7 @@ function Shoot([string]$name, [int]$wait, [hashtable]$vars) {
 }
 
 $fakeTools = @{ MUSICDRIVESYNC_SPOTDL = (ConvertTo-Json -Compress @($py, $fake)); MUSICDRIVESYNC_FFMPEG = $py }
+Shoot "splash" 3 ($fakeTools + @{ MDS_SPLASH = "1" })  # also checks the taskbar button after the intro
 Shoot "main" 7 $fakeTools
 Shoot "syncing" 6 ($fakeTools + @{ MDS_DEMO_DIALOG = "syncing" })
 Shoot "add" 7 ($fakeTools + @{ MDS_DEMO_DIALOG = "add" })

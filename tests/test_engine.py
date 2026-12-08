@@ -316,6 +316,46 @@ def main() -> int:
         os.environ.pop(core.ENV_DIRECT, None)
     print("[ok] own finder: songs from Spotify's public page, spotDL-style names, existing files kept")
 
+    # Updater: versions, manifest checks, pulling the app out of a .deb
+    import io
+    import tarfile
+
+    import musicdrivesync_update as upd
+
+    assert upd.is_newer("1.10.0", "1.9.3") and not upd.is_newer("1.8.0", "1.8.0") and upd.is_newer("2.0", "1.99.9")
+    sha = "ab" * 32
+    rel = upd.parse_manifest({"version": "9.1.0", "name": "N", "assets": {
+        "linux-x64": {"file": "SpotiBuild-Linux-x64.deb", "sha256": sha, "size": 5}}}, "linux-x64")
+    assert rel.url.endswith("/releases/download/v9.1.0/SpotiBuild-Linux-x64.deb") and rel.sha256 == sha, rel
+    for bad in ({"version": "x"}, {"version": "9.1.0", "assets": {}},
+                {"version": "9.1.0", "assets": {"linux-x64": {"file": "a", "sha256": "nope"}}}):
+        try:
+            upd.parse_manifest(bad, "linux-x64")
+            raise AssertionError(f"accepted a bad manifest: {bad}")
+        except upd.UpdateError:
+            pass
+    payload = b"#!/bin/sh\necho SpotiBuild 9.1.0\n"
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:xz") as tar:
+        info = tarfile.TarInfo("./opt/spotibuild/SpotiBuild")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+    blob = data.getvalue()
+
+    def member(name: str, content: bytes) -> bytes:
+        head = f"{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(content):<10}`\n".encode()
+        return head + content + (b"\n" if len(content) % 2 else b"")
+
+    deb = work / "test.deb"
+    deb.write_bytes(b"!<arch>\n" + member("debian-binary", b"2.0\n") + member("control.tar.xz", b"x")
+                    + member("data.tar.xz", blob))
+    upd._unpack_deb(deb, "opt/spotibuild/SpotiBuild", work / "unpacked")
+    assert (work / "unpacked").read_bytes() == payload
+    assert upd.platform_key() in ("windows-x64", "linux-x64", "linux-arm64", "macos-arm64", "macos-x64")
+    ok_here, why = upd.can_update()
+    assert not ok_here and "source" in why  # tests run from source, which never replaces itself
+    print("[ok] updater: version order, manifest checks, app pulled out of a .deb")
+
     print("All engine tests passed.")
     return 0
 

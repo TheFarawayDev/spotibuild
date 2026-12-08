@@ -4,15 +4,15 @@
 #   push to main with a new VERSION in playlist_drive_sync.py
 #   push a tag v1.2.3, or "Run workflow"
 #                                -> also builds every platform, tests the built apps
-#                                   (incl. a simulated Chromebook), and makes zips:
-#        SpotiBuild-Windows-x64.zip
-#        SpotiBuild-macOS-AppleSilicon.zip   SpotiBuild-macOS-Intel.zip
-#        SpotiBuild-Linux-x64.zip            SpotiBuild-Linux-arm64.zip
-#        SpotiBuild-Chromebook.zip           (Intel/AMD + ARM in one)
-#      A new VERSION or a tag publishes them on the Releases page.
+#                                   (incl. simulated Chromebooks), and makes installers:
+#        SpotiBuild-Setup-Windows.exe        styled installer / uninstaller
+#        SpotiBuild-macOS-AppleSilicon.dmg   SpotiBuild-macOS-Intel.dmg
+#        SpotiBuild-Linux-x64.deb / .rpm     SpotiBuild-Linux-arm64.deb / .rpm
+#        latest.json                         what the built-in updater reads
+#      A new VERSION or a tag publishes them on the Releases page; installed copies
+#      then update themselves.
 #
-# macOS minutes cost 10x and Windows 2x on private repos, so full builds only run
-# when they're needed.
+# Full builds only run when they're needed (macOS runners are slow and costly).
 
 name: Build release bundle
 
@@ -109,14 +109,18 @@ jobs:
       - name: Stamp version
         shell: bash
         run: sed -i "s/^VERSION = .*/VERSION = \"${{ needs.plan.outputs.version }}\"/" playlist_drive_sync.py
-      - name: Stamp build time
-        run: python tools/stamp_build.py
+      - name: Stamp build time and Windows file details
+        run: |
+          python tools/stamp_build.py
+          python tools/make_version_info.py
       - run: python -m pip install --upgrade pip -r requirements-build.txt
       - name: Build
-        run: pyinstaller --onefile --windowed --clean --noconfirm --name SpotiBuild --icon assets/icon.ico --hidden-import PIL._tkinter_finder playlist_drive_sync.py
+        run: >
+          pyinstaller --onefile --windowed --clean --noconfirm --name SpotiBuild --icon assets/icon.ico
+          --version-file build/version_info.txt --hidden-import PIL._tkinter_finder playlist_drive_sync.py
       - name: Built app passes the command-line tests
         run: python tests/integration_test.py dist/SpotiBuild.exe
-      - name: Window opens (screenshots)
+      - name: Window opens with a taskbar button (screenshots)
         shell: pwsh
         run: ./tests/screenshot_windows.ps1 dist\SpotiBuild.exe
       - name: Built app finds a real spotDL, FFmpeg and Deno
@@ -126,31 +130,50 @@ jobs:
           echo n | spotdl --download-ffmpeg || true
           echo n | spotdl --download-deno || true
           ./dist/SpotiBuild.exe --check --no-color
-      - name: Zip
+      - name: Make the installer
+        shell: bash
+        run: mkdir -p out && cp dist/SpotiBuild.exe out/SpotiBuild-Setup-Windows.exe
+      - name: Installer and uninstaller windows (screenshots)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force pkg/SpotiBuild | Out-Null
-          Copy-Item dist/SpotiBuild.exe pkg/SpotiBuild/
-          Copy-Item packaging/windows/* pkg/SpotiBuild/
-          Get-Content packaging/readme/windows.txt, packaging/readme/common.txt | Set-Content pkg/SpotiBuild/README.txt
-          Compress-Archive -Path pkg/SpotiBuild -DestinationPath SpotiBuild-Windows-x64.zip
-      - name: Installer and uninstaller work
-        shell: pwsh
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          New-Item -ItemType Directory -Force -Path screenshots | Out-Null
+          function Snap($exe, $arguments, $name) {
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
+            $null = $p.Handle
+            Start-Sleep -Seconds 5
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("screenshots/windows-$name.png"); $g.Dispose(); $bmp.Dispose()
+            $p.WaitForExit()
+            if ($p.ExitCode -ne 0) { throw "$name window failed (exit $($p.ExitCode))" }
+          }
+          Snap "out\SpotiBuild-Setup-Windows.exe" @("--smoke-test", "8") "installer"
+          Snap "dist\SpotiBuild.exe" @("--uninstall", "--smoke-test", "8") "uninstaller"
+      - name: Install, update itself, uninstall
+        shell: bash
+        env:
+          MSYS_NO_PATHCONV: "1"   # keep reg's /v switch as it is
         run: |
-          ./pkg/SpotiBuild/install.ps1 -Quiet -NoDesktop
-          $dest = Join-Path $env:LOCALAPPDATA "Programs\SpotiBuild"
-          if (-not (Test-Path "$dest\SpotiBuild.exe")) { throw "exe not installed" }
-          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\SpotiBuild.lnk")) { throw "no Start menu shortcut" }
-          $key = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SpotiBuild"
-          Write-Host "Registered: $($key.DisplayName) $($key.DisplayVersion) by $($key.Publisher)"
-          & "$dest\uninstall.ps1" -Quiet
-          Start-Sleep -Seconds 5
-          if (Test-Path "$dest") { throw "install folder left behind" }
-          if (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SpotiBuild") { throw "Apps entry left behind" }
-          Write-Host "Install and uninstall OK"
+          set -euo pipefail
+          ./out/SpotiBuild-Setup-Windows.exe --install --quiet --no-desktop
+          dir="$(cygpath -u "$LOCALAPPDATA")/Programs/SpotiBuild"
+          exe="$dir/SpotiBuild.exe"
+          test -f "$exe"
+          test -f "$(cygpath -u "$APPDATA")/Microsoft/Windows/Start Menu/Programs/SpotiBuild.lnk"
+          reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\SpotiBuild' /v DisplayVersion
+          python tests/update_test.py "$exe" out/SpotiBuild-Setup-Windows.exe windows-x64 "$exe"
+          "$exe" --uninstall --quiet
+          sleep 12
+          if [ -e "$dir" ]; then echo "::error::install folder left behind"; ls -la "$dir"; exit 1; fi
+          if reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\SpotiBuild' 2>/dev/null; then
+            echo "::error::Settings > Apps entry left behind"; exit 1; fi
+          echo "Install, update and uninstall OK"
       - uses: actions/upload-artifact@v7
         with:
-          path: SpotiBuild-Windows-x64.zip
+          path: out/SpotiBuild-Setup-Windows.exe
           archive: false
       - uses: actions/upload-artifact@v7
         if: always()
@@ -158,14 +181,6 @@ jobs:
           name: screenshots-windows
           path: screenshots/
           if-no-files-found: ignore
-      - name: Live download check (informational)
-        shell: bash
-        timeout-minutes: 8
-        run: |
-          mkdir -p live && cd live
-          spotdl download "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT" --format mp3 --simple-tui || true
-          if ls *.mp3 >/dev/null 2>&1; then echo "::notice title=Live download (Windows)::A real song downloaded on this runner."
-          else echo "::notice title=Live download (Windows)::YouTube refused the download from this cloud runner (common for data-center IPs). Doesn't affect the build."; fi
 
   # ---------------------------------------------------------------- macOS
   macos:
@@ -178,8 +193,10 @@ jobs:
         include:
           - runner: macos-15
             label: AppleSilicon
+            key: macos-arm64
           - runner: macos-15-intel
             label: Intel
+            key: macos-x64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -190,7 +207,7 @@ jobs:
         run: sed -i '' "s/^VERSION = .*/VERSION = \"${{ needs.plan.outputs.version }}\"/" playlist_drive_sync.py
       - name: Stamp build time
         run: python tools/stamp_build.py
-      - run: python -m pip install --upgrade pip -r requirements-build.txt
+      - run: python -m pip install --upgrade pip -r requirements-build.txt dmgbuild
       - name: Engine tests
         run: python tests/test_engine.py
       - name: Build SpotiBuild.app
@@ -215,16 +232,32 @@ jobs:
           echo n | spotdl --download-ffmpeg || true
           echo n | spotdl --download-deno || true
           dist/SpotiBuild.app/Contents/MacOS/SpotiBuild --check --no-color
-      - name: Zip (ditto keeps the app's signature and links intact)
+      - name: Make the disk image (drag to Applications)
         run: |
-          mkdir -p pkg/SpotiBuild
-          ditto dist/SpotiBuild.app pkg/SpotiBuild/SpotiBuild.app
-          cp packaging/macos/*.command pkg/SpotiBuild/ && chmod +x pkg/SpotiBuild/*.command
-          cat packaging/readme/macos.txt packaging/readme/common.txt > pkg/SpotiBuild/README.txt
-          ditto -c -k --keepParent pkg/SpotiBuild SpotiBuild-macOS-${{ matrix.label }}.zip
+          set -euo pipefail
+          python tools/make_dmg_background.py build/dmg
+          tiffutil -cathidpicheck build/dmg/background.png build/dmg/background@2x.png -out build/dmg/background.tiff
+          mkdir -p out
+          dmgbuild -s packaging/macos/dmg_settings.py -D app=dist/SpotiBuild.app \
+                   -D background=build/dmg/background.tiff "SpotiBuild" out/SpotiBuild-macOS-${{ matrix.label }}.dmg
+          ls -la out
+      - name: Disk image opens and its app runs
+        run: |
+          set -euo pipefail
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" out/SpotiBuild-macOS-${{ matrix.label }}.dmg
+          ls -la "$mnt"
+          test -L "$mnt/Applications"
+          "$mnt/SpotiBuild.app/Contents/MacOS/SpotiBuild" --version
+          hdiutil detach "$mnt"
+      - name: Updates itself from the disk image
+        run: |
+          mkdir -p "$RUNNER_TEMP/Apps" && ditto dist/SpotiBuild.app "$RUNNER_TEMP/Apps/SpotiBuild.app"
+          app="$RUNNER_TEMP/Apps/SpotiBuild.app/Contents/MacOS/SpotiBuild"
+          python tests/update_test.py "$app" out/SpotiBuild-macOS-${{ matrix.label }}.dmg ${{ matrix.key }} "$app"
       - uses: actions/upload-artifact@v7
         with:
-          path: SpotiBuild-macOS-${{ matrix.label }}.zip
+          path: out/SpotiBuild-macOS-${{ matrix.label }}.dmg
           archive: false
       - uses: actions/upload-artifact@v7
         if: always()
@@ -268,12 +301,43 @@ jobs:
           path: dist/SpotiBuild
           if-no-files-found: error
 
-  # The built Linux app on clean installs of common distros. The Debian 12 runs
-  # mirror a Chromebook's Linux environment: the installer sets up spotDL,
-  # FFmpeg and Deno, the app must find them, and its window must open.
+  # .deb (Debian, Ubuntu, Chromebooks) and .rpm (Fedora, openSUSE) for both architectures.
+  linux-packages:
+    name: Linux installers
+    needs: [plan, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: bin-linux-*
+          path: bins
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q rpm
+          sudo gem install --no-document fpm
+      - name: Build .deb and .rpm
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            chmod +x "bins/bin-linux-$arch/SpotiBuild"
+            bash packaging/linux/build_packages.sh "bins/bin-linux-$arch/SpotiBuild" "${{ needs.plan.outputs.version }}" "$arch" out
+          done
+          ls -la out
+          dpkg-deb -I out/SpotiBuild-Linux-x64.deb
+          rpm -qip out/SpotiBuild-Linux-x64.rpm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-packages
+          path: out/*
+          if-no-files-found: error
+
+  # The Linux installers on clean installs of common distros. The Debian 12/13 runs
+  # mirror a Chromebook's Linux environment: double-clicking the .deb there runs the
+  # same apt install, then the app's Setup & tools installs spotDL.
   linux-compat:
     name: ${{ matrix.name }}
-    needs: linux
+    needs: linux-packages
     strategy:
       fail-fast: false
       matrix:
@@ -283,7 +347,7 @@ jobs:
           - { name: "Chromebook (Debian 13)", image: "debian:13", runner: ubuntu-latest, arch: x64, chromebook: true }
           - { name: "Ubuntu 22.04", image: "ubuntu:22.04", runner: ubuntu-latest, arch: x64 }
           - { name: "Ubuntu 24.04", image: "ubuntu:24.04", runner: ubuntu-latest, arch: x64 }
-          - { name: "Fedora", image: "fedora:latest", runner: ubuntu-latest, arch: x64 }
+          - { name: "Fedora", image: "fedora:latest", runner: ubuntu-latest, arch: x64, rpm: true }
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.image }}
     steps:
@@ -294,33 +358,36 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: bin-linux-${{ matrix.arch }}
-          path: dist
-      - run: chmod +x dist/SpotiBuild && dist/SpotiBuild --version
-      - name: Built app passes the command-line tests
-        run: python3 tests/integration_test.py dist/SpotiBuild
-      - name: Installer sets up the app and helper tools
+          name: linux-packages
+          path: pkgs
+      - name: Install the package
+        run: |
+          set -e
+          if [ "${{ matrix.rpm }}" = "true" ]; then dnf install -y "./pkgs/SpotiBuild-Linux-${{ matrix.arch }}.rpm"
+          else DEBIAN_FRONTEND=noninteractive apt-get install -y -q "./pkgs/SpotiBuild-Linux-${{ matrix.arch }}.deb"; fi
+          test -x /usr/bin/spotibuild
+          test -f /usr/share/applications/spotibuild.desktop
+          spotibuild --version
+      - name: Installed app passes the command-line tests
+        run: python3 tests/integration_test.py /usr/bin/spotibuild
+      - name: Song tools set up (what Setup & tools does)
         if: matrix.chromebook
         run: |
-          mkdir -p pkg && cp dist/SpotiBuild packaging/linux/install.sh packaging/linux/uninstall.sh pkg/
-          cp assets/icon.png pkg/spotibuild.png
-          echo y | bash pkg/install.sh
-          test -x "$HOME/.local/bin/SpotiBuild"
-          test -f "$HOME/.local/share/applications/spotibuild.desktop"
-          test -x "$HOME/.local/share/SpotiBuild/uninstall.sh"
-          "$HOME/.local/bin/SpotiBuild" --check --no-color
-      - name: Uninstaller removes it again (then reinstall for the next steps)
-        if: matrix.chromebook
-        run: |
-          bash "$HOME/.local/share/SpotiBuild/uninstall.sh" --yes
-          test ! -e "$HOME/.local/bin/SpotiBuild"
-          test ! -e "$HOME/.local/share/applications/spotibuild.desktop"
-          bash pkg/install.sh --no-tools
+          command -v ffmpeg && command -v pipx
+          pipx install spotdl
+          spotibuild --check --no-color
+      - name: Updates itself
+        run: python3 tests/update_test.py /usr/bin/spotibuild "pkgs/SpotiBuild-Linux-${{ matrix.arch }}.deb" linux-${{ matrix.arch }} "$HOME/.local/share/SpotiBuild/app/SpotiBuild"
       - name: Window opens on a minimal system (screenshots)
         if: matrix.chromebook
         run: |
           DEBIAN_FRONTEND=noninteractive apt-get install -y -q xvfb python3-pil
-          SCREENSHOT_PYTHON=python3 SCREENSHOT_DIR=screenshots/chromebook-${{ matrix.arch }} tests/screenshot_linux.sh dist/SpotiBuild
+          rm -rf "$HOME/.local/share/SpotiBuild/app"
+          SCREENSHOT_PYTHON=python3 SCREENSHOT_DIR=screenshots/chromebook-${{ matrix.arch }} tests/screenshot_linux.sh /usr/bin/spotibuild
+      - name: Uninstalls cleanly
+        run: |
+          if [ "${{ matrix.rpm }}" = "true" ]; then dnf remove -y spotibuild; else apt-get remove -y -q spotibuild; fi
+          test ! -e /usr/bin/spotibuild && test ! -e /opt/spotibuild/SpotiBuild
       - uses: actions/upload-artifact@v7
         if: always() && matrix.chromebook
         with:
@@ -331,55 +398,50 @@ jobs:
   # ---------------------------------------------------------------- Package
   package:
     name: Package and release
-    needs: [plan, windows, macos, linux, linux-compat]
+    needs: [plan, windows, macos, linux-packages, linux-compat]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # Files uploaded with archive:false are fetched one by one, by file name.
       - uses: actions/download-artifact@v8
         with:
-          pattern: bin-linux-*
-          path: artifacts
-      # Zips uploaded with archive:false are fetched one by one, by file name.
-      - uses: actions/download-artifact@v8
-        with:
-          name: SpotiBuild-Windows-x64.zip
+          name: SpotiBuild-Setup-Windows.exe
           path: out
-          skip-decompress: true   # keep the zip as a zip
+          skip-decompress: true
       - uses: actions/download-artifact@v8
         with:
-          name: SpotiBuild-macOS-AppleSilicon.zip
+          name: SpotiBuild-macOS-AppleSilicon.dmg
           path: out
-          skip-decompress: true   # keep the zip as a zip
+          skip-decompress: true
       - uses: actions/download-artifact@v8
         with:
-          name: SpotiBuild-macOS-Intel.zip
+          name: SpotiBuild-macOS-Intel.dmg
           path: out
-          skip-decompress: true   # keep the zip as a zip
-      - name: Make Linux and Chromebook zips
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages
+          path: out
+      - name: Update manifest and checksums
         run: |
           set -euo pipefail
-          for arch in x64 arm64; do
-            d="linux-$arch/SpotiBuild"; mkdir -p "$d"
-            cp "artifacts/bin-linux-$arch/SpotiBuild" "$d/"
-            cp packaging/linux/install.sh packaging/linux/uninstall.sh "$d/"; cp assets/icon.png "$d/spotibuild.png"
-            cat packaging/readme/linux.txt packaging/readme/common.txt > "$d/README.txt"
-            chmod +x "$d/SpotiBuild" "$d/install.sh" "$d/uninstall.sh"
-            (cd "linux-$arch" && zip -r -9 "../out/SpotiBuild-Linux-$arch.zip" SpotiBuild)
-          done
-          d=chromebook/SpotiBuild; mkdir -p "$d/bin/x86_64" "$d/bin/aarch64"
-          cp artifacts/bin-linux-x64/SpotiBuild "$d/bin/x86_64/"
-          cp artifacts/bin-linux-arm64/SpotiBuild "$d/bin/aarch64/"
-          cp packaging/linux/install.sh packaging/linux/uninstall.sh "$d/"; cp assets/icon.png "$d/spotibuild.png"
-          cat packaging/readme/chromebook.txt packaging/readme/common.txt > "$d/README.txt"
-          chmod +x "$d"/bin/*/SpotiBuild "$d/install.sh" "$d/uninstall.sh"
-          (cd chromebook && zip -r -9 ../out/SpotiBuild-Chromebook.zip SpotiBuild)
+          sed -i "s/^VERSION = .*/VERSION = \"${{ needs.plan.outputs.version }}\"/" playlist_drive_sync.py
+          python tools/make_manifest.py out "${{ needs.plan.outputs.tag }}"
+          (cd out && sha256sum SpotiBuild-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           ls -la out
-          test "$(ls out/*.zip | wc -l)" -eq 6 || { echo "::error::Expected 6 zips"; exit 1; }
-      - name: Upload zips
+          test "$(ls out/SpotiBuild-* | wc -l)" -eq 7 || { echo "::error::Expected 7 installers"; exit 1; }
+          python - <<'PY'
+          import json; m = json.load(open("out/latest.json"))
+          assert len(m["assets"]) == 5, m["assets"].keys()
+          PY
+      - name: Upload installers
         uses: actions/upload-artifact@v7
         with:
           name: SpotiBuild-all-platforms
-          path: out/*.zip
+          path: out/*
       - name: Publish GitHub Release
         if: needs.plan.outputs.release == 'true'
         uses: softprops/action-gh-release@v3
@@ -387,21 +449,23 @@ jobs:
           tag_name: ${{ needs.plan.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: SpotiBuild ${{ needs.plan.outputs.tag }}
-          files: out/*.zip
+          files: out/*
           fail_on_unmatched_files: true
           overwrite_files: true
           make_latest: true
           generate_release_notes: true
           body: |
-            **Pick the download for your computer** (each zip has a README with setup steps):
+            **Pick the installer for your computer:**
 
-            | Computer | Download |
-            |---|---|
-            | Windows 10/11 | `SpotiBuild-Windows-x64.zip` |
-            | Mac with Apple chip (M1–M4) | `SpotiBuild-macOS-AppleSilicon.zip` |
-            | Mac with Intel chip | `SpotiBuild-macOS-Intel.zip` |
-            | Chromebook (Intel, AMD or ARM) | `SpotiBuild-Chromebook.zip` |
-            | Linux PC | `SpotiBuild-Linux-x64.zip` |
-            | Linux on ARM (e.g. Raspberry Pi 64-bit) | `SpotiBuild-Linux-arm64.zip` |
+            | Computer | Download | Then |
+            |---|---|---|
+            | Windows 10/11 | `SpotiBuild-Setup-Windows.exe` | Open it and click **Install**. If SmartScreen appears: **More info → Run anyway**. |
+            | Mac with Apple chip (M1–M4) | `SpotiBuild-macOS-AppleSilicon.dmg` | Open it and drag SpotiBuild into Applications. First launch: right-click the app → **Open**. |
+            | Mac with Intel chip | `SpotiBuild-macOS-Intel.dmg` | Same as above. |
+            | Chromebook | `SpotiBuild-Linux-x64.deb` (most) or `SpotiBuild-Linux-arm64.deb` (ARM) | Turn on Linux in Settings, then double-click the file → **Install with Linux**. |
+            | Ubuntu, Debian, Mint | `SpotiBuild-Linux-x64.deb` | Double-click it, or `sudo apt install ./SpotiBuild-Linux-x64.deb` |
+            | Fedora, openSUSE | `SpotiBuild-Linux-x64.rpm` | `sudo dnf install ./SpotiBuild-Linux-x64.rpm` |
+            | Raspberry Pi (64-bit) and other ARM Linux | `SpotiBuild-Linux-arm64.deb` / `.rpm` | As above. |
 
-            On first run, the app's **Setup & tools** screen installs spotDL, FFmpeg and Deno.
+            Every installer is all-in-one: on first launch SpotiBuild sets up spotDL, FFmpeg and Deno for you (**Set up everything**).
+            From this version on, SpotiBuild **updates itself**: new versions download in the background and install when you restart it.
