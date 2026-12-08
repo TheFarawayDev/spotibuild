@@ -151,7 +151,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-15
             label: AppleSilicon
           - runner: macos-15-intel
             label: Intel
@@ -226,26 +226,17 @@ jobs:
       - uses: actions/checkout@v7
       - name: Stamp version
         run: sed -i "s/^VERSION = .*/VERSION = \"${{ needs.plan.outputs.version }}\"/" playlist_drive_sync.py
-      - run: |
-          apt-get update -q && apt-get install -y -q xvfb
-          python -m pip install --upgrade pip -r requirements-build.txt
+      # Debian 11 is end-of-life, so no apt here; the window is checked in linux-compat.
+      - run: python -m pip install --upgrade pip -r requirements-build.txt
       - name: Build
         run: pyinstaller --onefile --windowed --clean --noconfirm --name MusicDriveSync --hidden-import PIL._tkinter_finder playlist_drive_sync.py
       - name: Built app passes the command-line tests
         run: python tests/integration_test.py dist/MusicDriveSync
-      - name: Window opens (screenshots)
-        run: SCREENSHOT_PYTHON=python SCREENSHOT_DIR=screenshots/linux-${{ matrix.arch }} tests/screenshot_linux.sh dist/MusicDriveSync
       - uses: actions/upload-artifact@v7
         with:
           name: bin-linux-${{ matrix.arch }}
           path: dist/MusicDriveSync
           if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: screenshots-linux-${{ matrix.arch }}
-          path: screenshots/
-          if-no-files-found: ignore
 
   # The built Linux app on clean installs of common distros. The Debian 12 runs
   # mirror a Chromebook's Linux environment: the installer sets up spotDL,
@@ -260,7 +251,6 @@ jobs:
           - { name: "Chromebook (Debian 12, Intel/AMD)", image: "debian:12", runner: ubuntu-latest, arch: x64, chromebook: true }
           - { name: "Chromebook (Debian 12, ARM)", image: "debian:12", runner: ubuntu-24.04-arm, arch: arm64, chromebook: true }
           - { name: "Chromebook (Debian 13)", image: "debian:13", runner: ubuntu-latest, arch: x64, chromebook: true }
-          - { name: "Debian 11", image: "debian:11", runner: ubuntu-latest, arch: x64 }
           - { name: "Ubuntu 22.04", image: "ubuntu:22.04", runner: ubuntu-latest, arch: x64 }
           - { name: "Ubuntu 24.04", image: "ubuntu:24.04", runner: ubuntu-latest, arch: x64 }
           - { name: "Fedora", image: "fedora:latest", runner: ubuntu-latest, arch: x64 }
