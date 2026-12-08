@@ -81,6 +81,12 @@ def _rgb(color: str) -> tuple[int, int, int]:
     return int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16)
 
 
+def ImageChops_multiply(a, b):
+    from PIL import ImageChops
+
+    return ImageChops.multiply(a, b)
+
+
 def blend(a: str, b: str, t: float) -> str:
     """Mix colour a toward b by t (0..1)."""
     ra, rb = _rgb(a), _rgb(b)
@@ -346,6 +352,40 @@ class _PilPen:
         (a, b), (c, d) = self._p((x0 - g, y0 - g, x1 + g, y1 + g))
         # Tk measures angles counter-clockwise, Pillow clockwise.
         self.d.arc((a, b, c, d), -(start + extent), -start, fill=outline, width=max(1, int(round(width * self.k))))
+
+
+def icon_photo(fn: Callable, size: int, s: float, color: str, bg: str, badge: Optional[str] = None):
+    """An icon as a PhotoImage `size` pixels square, optionally on a round badge."""
+    if Image is None:
+        return None
+    key = ("iconphoto", fn.__name__, size, round(s, 1), color, bg, badge)
+    if key in _cache:
+        return _cache[key]
+    k = 4
+    img = Image.new("RGB", (size * k, size * k), bg)
+    d = ImageDraw.Draw(img)
+    if badge:
+        d.ellipse((0, 0, size * k - 1, size * k - 1), fill=badge)
+    fn(_PilPen(d, k, size / 2, size / 2), 0, 0, s, color)
+    return _remember(key, ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS)))
+
+
+def icon_cross(c, cx, cy, s, color):
+    w = max(2, s / 7)
+    c.create_line(cx - s * 0.3, cy - s * 0.3, cx + s * 0.3, cy + s * 0.3, fill=color, width=w, capstyle="round")
+    c.create_line(cx + s * 0.3, cy - s * 0.3, cx - s * 0.3, cy + s * 0.3, fill=color, width=w, capstyle="round")
+
+
+def icon_down(c, cx, cy, s, color):
+    w = max(2, s / 7)
+    c.create_line(cx, cy - s * 0.36, cx, cy + s * 0.3, fill=color, width=w, capstyle="round")
+    c.create_line(cx - s * 0.28, cy + s * 0.04, cx, cy + s * 0.32, cx + s * 0.28, cy + s * 0.04,
+                  fill=color, width=w, capstyle="round", joinstyle="round")
+
+
+def icon_dot(c, cx, cy, s, color):
+    r = s * 0.16
+    c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=color, outline=color)
 
 
 def draw_icon(c: tk.Canvas, fn: Callable, cx: float, cy: float, s: float, color: str, bg: str, **kw) -> None:
@@ -628,6 +668,22 @@ STYLES = {
 SIZES = {"sm": 30, "md": 36, "lg": 44, "xl": 56}
 
 
+def progress_ring(d: int, value: float, fill: str, bg: str):
+    """A round button face (inset) with a progress ring around it."""
+    k = 4
+    S = d * k
+    img = Image.new("RGB", (S, S), bg)
+    dr = ImageDraw.Draw(img)
+    w = max(2, px(3)) * k
+    inset = w + px(2) * k
+    dr.ellipse((inset, inset, S - inset - 1, S - inset - 1), fill=fill)
+    dr.ellipse((w / 2, w / 2, S - w / 2 - 1, S - w / 2 - 1), outline=T.track, width=w)
+    if value > 0:
+        dr.arc((w / 2, w / 2, S - w / 2 - 1, S - w / 2 - 1), -90, -90 + 360 * min(1.0, value),
+               fill=T.info, width=w)
+    return ImageTk.PhotoImage(img.resize((d, d), Image.LANCZOS))
+
+
 class PillButton(tk.Canvas):
     """Rounded button. kind: primary, secondary, outline, ghost, nav, danger,
     chip, chip_on, icon, play.  Works like a ttk.Button for .state() and
@@ -638,6 +694,7 @@ class PillButton(tk.Canvas):
                  bg: Optional[str] = None, tooltip_text: str = "", grow_only: bool = False):
         """grow_only: the button never shrinks when its text changes (no jitter for countdowns)."""
         self.grow_only = grow_only
+        self.ring: Optional[float] = None   # 0..1: progress ring around a round button
         self.style_ = dict(STYLES[kind])
         self.kind = kind
         self.h = px(SIZES[size])
@@ -657,6 +714,10 @@ class PillButton(tk.Canvas):
         self.bind("<FocusIn>", lambda e: (setattr(self, "_focus", True), self.redraw()))
         self.bind("<FocusOut>", lambda e: (setattr(self, "_focus", False), self.redraw()))
         self.redraw()
+
+    def reset_width(self) -> None:
+        """Let a grow_only button shrink back to fit its text."""
+        tk.Canvas.configure(self, width=self._natural_width())
 
     # sizing / drawing
     def _font(self):
@@ -691,7 +752,10 @@ class PillButton(tk.Canvas):
         if self._pressed and fill:
             fill = blend(fill, "#000000", 0.12)
         ring = self._focus and not self._disabled  # keyboard focus ring
-        if st.get("circle"):
+        if st.get("circle") and self.ring is not None and Image is not None:
+            self._progress_img = progress_ring(h, self.ring, fill or T.accent, self.bgc)
+            self.create_image(0, 0, image=self._progress_img, anchor="nw")
+        elif st.get("circle"):
             if fill or ring:
                 draw_circle(self, w / 2, h / 2, h, fill or self.bgc, self.bgc,
                             ring=T.text if ring else None, ring_w=px(2) if ring else 0)
@@ -1062,6 +1126,14 @@ class InputBox(Rounded):
         self.entry.bind("<FocusIn>", lambda e: self.set_fill(T.raised_hover), add="+")
         self.entry.bind("<FocusOut>", lambda e: self.set_fill(T.raised), add="+")
 
+    def set_placeholder(self, text: str) -> None:
+        if text == self.placeholder:
+            return
+        self.placeholder = text
+        if getattr(self, "showing_ph", False):
+            self.entry.delete(0, "end")
+            self.entry.insert(0, text)
+
     def _paint_icon(self) -> None:
         if self.icon_canvas is not None:
             self.icon_canvas.delete("all")
@@ -1127,45 +1199,105 @@ class Tabs(tk.Frame):
 
 
 class ProgressLine(tk.Canvas):
-    """Slim progress bar with rounded ends (like a playback bar)."""
+    """Progress bar with rounded ends: a blue-to-cyan fill with a soft glow at its
+    tip and a light that sweeps along it while work is going on.
+    mode="indeterminate" + start() shows a gliding segment instead."""
 
-    def __init__(self, parent, bg: Optional[str] = None, height: int = 4):
+    def __init__(self, parent, bg: Optional[str] = None, height: int = 6):
         self.bgc = bg or parent.cget("bg")
         self.th = px(height)
-        super().__init__(parent, height=self.th + px(6), bg=self.bgc, highlightthickness=0, bd=0)
-        self.value, self.anim, self.pos, self._imgs = 0.0, None, 0, []
+        super().__init__(parent, height=self.th + px(10), bg=self.bgc, highlightthickness=0, bd=0)
+        self.value, self.anim, self.pos, self._img = 0.0, None, 0, None
+        self.active = False      # sweep a highlight along the fill
+        self.phase = 0.0
+        self._job = None
         self.bind("<Configure>", lambda e: self.redraw())
 
     def configure(self, cnf=None, **kw):
         mode, value = kw.pop("mode", None), kw.pop("value", None)
+        active = kw.pop("active", None)
         if mode == "determinate":
             self.stop()
         if value is not None:
-            self.value = float(value)
+            self.value = max(0.0, min(100.0, float(value)))
+        if active is not None and active != self.active:
+            self.active = active
+            if active and self._job is None:
+                self._shimmer()
+        if value is not None or active is not None:
             self.redraw()
         return super().configure(cnf, **kw) if (cnf or kw) else None
 
     config = configure
 
-    def _line(self, x0, x1, color, under=None):
-        y = self.winfo_height() / 2
-        x0, x1 = int(x0), int(max(x0 + self.th, x1))
-        img = round_image(x1 - x0, self.th, self.th // 2, color, under or self.bgc, cache=False)
-        if img is None:
-            self.create_line(x0, y, x1, y, fill=color, width=self.th, capstyle="round")
+    def _render(self, w: int, fill_to: float, seg: Optional[tuple[float, float]] = None):
+        """Draw the whole bar as one smooth image (track, gradient fill, glow, sheen)."""
+        h = self.winfo_height()
+        if Image is None:
+            y = h / 2
+            self.create_line(self.th, y, w - self.th, y, fill=T.track, width=self.th, capstyle="round")
+            a, b = (seg if seg else (0, fill_to))
+            if b - a > 1:
+                self.create_line(max(self.th, a), y, max(self.th, b), y, fill=T.accent, width=self.th,
+                                 capstyle="round")
             return
-        self._imgs.append(img)
-        self.create_image(x0, int(y - self.th / 2), image=img, anchor="nw")
+        k = 2
+        W, H, th = w * k, h * k, self.th * k
+        img = Image.new("RGB", (W, H), self.bgc)
+        y0 = (H - th) // 2
+        d = ImageDraw.Draw(img)
+        d.rounded_rectangle((0, y0, W - 1, y0 + th - 1), th // 2, fill=T.track)
+        a, b = (seg if seg else (0, fill_to))
+        a, b = a * k, b * k
+        if b - a >= th * 0.6:
+            # glow under the tip
+            from PIL import ImageFilter
+
+            glow = Image.new("L", (W, H), 0)
+            gx = b - th / 2
+            ImageDraw.Draw(glow).ellipse((gx - th * 1.6, y0 - th * 0.9, gx + th * 1.6, y0 + th * 1.9), fill=110)
+            glow = glow.filter(ImageFilter.GaussianBlur(th * 0.9))
+            img = Image.composite(Image.new("RGB", (W, H), T.info), img, glow)
+            d = ImageDraw.Draw(img)
+            d.rounded_rectangle((0, y0, W - 1, y0 + th - 1), th // 2, fill=T.track)
+            # blue -> cyan fill
+            mask = Image.new("L", (W, H), 0)
+            ImageDraw.Draw(mask).rounded_rectangle((a, y0, b - 1, y0 + th - 1), th // 2, fill=255)
+            grad = Image.linear_gradient("L").rotate(90, expand=True).resize((max(1, int(b - a)), 1))
+            lut = [blend(T.accent, T.info, i / 255) for i in range(256)]
+            row = Image.merge("RGB", tuple(grad.point([int(c[1 + 2 * ch:3 + 2 * ch], 16) for c in lut])
+                                           for ch in range(3)))
+            fill = Image.new("RGB", (W, H), T.accent)
+            fill.paste(row.resize((max(1, int(b - a)), H)), (int(a), 0))
+            img = Image.composite(fill, img, mask)
+            if self.active and not seg:  # moving sheen
+                sx = a + (b - a + th * 6) * self.phase - th * 3
+                sheen = Image.new("L", (W, H), 0)
+                ImageDraw.Draw(sheen).ellipse((sx - th * 3, y0 - th, sx + th * 3, y0 + th * 2), fill=120)
+                sheen = ImageChops_multiply(sheen.filter(ImageFilter.GaussianBlur(th)), mask)
+                img = Image.composite(Image.new("RGB", (W, H), "#ffffff"), img, sheen)
+        self._img = ImageTk.PhotoImage(img.resize((w, h), Image.LANCZOS))
+        self.create_image(0, 0, image=self._img, anchor="nw")
 
     def redraw(self):
         self.delete("all")
-        self._imgs = []
         w = self.winfo_width()
         if w < 4:
             return
-        self._line(0, w, T.track)
-        if self.anim is None and self.value > 0:
-            self._line(0, (w * min(100.0, self.value) / 100), T.accent, T.track)
+        if self.anim is None:
+            self._render(w, w * self.value / 100)
+
+    def _shimmer(self):
+        if not self.active:
+            self._job = None
+            return
+        try:
+            self.phase = (self.phase + 0.012) % 1.0
+            if self.anim is None and self.value > 0:
+                self.redraw()
+            self._job = self.after(50, self._shimmer)
+        except tk.TclError:
+            self._job = None
 
     def start(self, _interval=None):
         if self.anim is None:
@@ -1174,20 +1306,15 @@ class ProgressLine(tk.Canvas):
     def _tick(self):
         w = max(self.winfo_width(), 1)
         seg = w // 5
-        self.pos = (self.pos + max(4, w // 90)) % (w + seg)
+        self.pos = (self.pos + max(3, w // 110)) % (w + seg)
         self.delete("all")
-        self._imgs = []
-        self._line(0, w, T.track)
-        a, b = max(0, self.pos - seg), min(w, self.pos)
-        if b - a > self.th:
-            self._line(a, b, T.accent, T.track)
-        self.anim = self.after(16, self._tick)
+        self._render(w, 0, (max(0, self.pos - seg), min(w, self.pos)))
+        self.anim = self.after(30, self._tick)
 
     def stop(self):
         if self.anim is not None:
             self.after_cancel(self.anim)
             self.anim = None
-        self.redraw()
 
 
 class Dot(tk.Canvas):

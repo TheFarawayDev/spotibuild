@@ -17,7 +17,7 @@ import sys
 import threading
 import tkinter as tk
 import webbrowser
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tkinter import filedialog, ttk
 from tkinter import font as tkfont
@@ -29,7 +29,8 @@ from musicdrivesync_icon import ICON_28, ICON_64, ICON_160
 from musicdrivesync_widgets import (F, T, Dropdown, InputBox, PillButton, ProgressLine, RadioGroup,
                                     Rounded, StatusLight, Tabs, ThinScrollbar, Toggle, blend, draw_icon,
                                     draw_round, icon_alert, icon_check, icon_chevron, icon_dots,
-                                    icon_eject, icon_folder, icon_open, icon_plus, icon_search,
+                                    icon_cross, icon_dot, icon_down, icon_eject, icon_folder, icon_open,
+                                    icon_photo, icon_plus, icon_search,
                                     icon_sliders, icon_stop, icon_sync, icon_usb, popup_menu, px)
 
 IS_WINDOWS = core.IS_WINDOWS
@@ -293,7 +294,7 @@ class WindowChrome:
     def build(self, row: int) -> tk.Frame:
         root = self.root
         bar = tk.Frame(root, bg=T.root, height=px(self.HEIGHT))
-        bar.grid(row=row, column=0, columnspan=2, sticky="ew")
+        bar.grid(row=row, column=0, columnspan=3, sticky="ew")
         bar.grid_propagate(False)
         self.bar = bar
         icon = tk.Label(bar, image=self.app.icon_tiny, bg=T.root)
@@ -651,6 +652,16 @@ class Avatar:
         self.ok = Image is not None
         if not self.ok:
             return
+        try:  # the picture ships with the app
+            import base64
+            import io
+
+            from musicdrivesync_avatar import AVATAR_PNG
+
+            self.image = Image.open(io.BytesIO(base64.b64decode(AVATAR_PNG))).convert("RGB")
+            return
+        except Exception:
+            pass
         for path in (self._bundled(), self.cache):
             try:
                 if path and path.is_file():
@@ -923,7 +934,7 @@ class Toast:
     """A notice at the bottom of the window that disappears after a few seconds."""
 
     def __init__(self, app: "App", title: str, body: str = "", color: str = TOAST_INFO, seconds: float = 5):
-        behind = T.surface if app.log_visible else T.bg  # what the toast floats over
+        behind = T.bg  # what the toast floats over
         self.frame = Rounded(app.main, fill=color, radius=px(8), outer=behind, padx=px(14), pady=px(10))
         mark = tk.Canvas(self.frame, width=px(22), height=px(22), bg=color, highlightthickness=0, bd=0)
         mark.pack(side="left", padx=(0, px(10)), anchor="n" if body else "center")
@@ -1298,7 +1309,9 @@ class SettingsDialog(Dialog):
             self.toggle(drive_tab, "playlist_album", "Show each playlist as one album with its cover")
 
             self.field_label(drive_tab, "Extras")
-            self.toggle(drive_tab, "m3u", "Make a playlist file (.m3u8) for your player")
+            self.toggle(drive_tab, "m3u", "Make a playlist file for each playlist",
+                        "MP3 players get an .m3u at the top of the drive for their Playlists menu; "
+                        "other devices get an .m3u8 in each folder.")
             self.toggle(drive_tab, "simple_names", "Simple file names (A–Z, 0–9) for older players")
             self.toggle(drive_tab, "lyrics", "Save synced lyrics (.lrc) when available")
             self.toggle(drive_tab, "skip_explicit", "Skip explicit songs")
@@ -1368,10 +1381,24 @@ class SettingsDialog(Dialog):
         label(texts, core.APP_NAME, font=F["h2"]).pack(anchor="w")
         ver = tk.Frame(texts, bg=D_BG)
         ver.pack(anchor="w", pady=(px(4), 0))
-        label(ver, f"Version {core.VERSION}", fg=T.muted, font=F["small_bold"]).pack(side="left")
+        name = core.version_name()
+        label(ver, f"Version {core.VERSION}" + (f"  “{name}”" if name else ""), fg=T.text,
+              font=F["small_bold"]).pack(side="left")
         copy = label(ver, "Copy", fg=T.accent, font=F["small_bold"], cursor="hand2")
         copy.pack(side="left", padx=(px(10), 0))
         copy.bind("<Button-1>", lambda e: (app.copy(f"{core.APP_NAME} {core.VERSION}"), copy.configure(text="Copied")))
+        built, commit = core.build_info()
+        if built:
+            try:
+                when = datetime.strptime(built, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).astimezone()
+                built_text = f"Compiled {when:%B} {when.day}, {when.year} at {when:%I:%M %p}".replace(" 0", " ")
+            except ValueError:
+                built_text = f"Compiled {built}"
+            if commit:
+                built_text += f"  ·  build {commit[:7]}"
+        else:
+            built_text = "Running from source (not a compiled build)"
+        label(texts, built_text, fg=T.muted, font=F["small"]).pack(anchor="w", pady=(px(2), 0))
         label(texts, "Spotify playlists, synced to your drives and MP3 players.", fg=T.faint,
               font=F["small"]).pack(anchor="w", pady=(px(4), 0))
 
@@ -1395,6 +1422,21 @@ class SettingsDialog(Dialog):
         self.credits_btn = PillButton(links, "Credits", self.toggle_credits, kind="chip", size="sm", bg=D_BG,
                                       icon=icon_chevron)
         self.credits_btn.pack(side="left", padx=(px(8), 0))
+        self.history_btn = PillButton(links, "Version history", self.toggle_history, kind="chip", size="sm",
+                                      bg=D_BG, icon=icon_chevron)
+        self.history_btn.pack(side="left", padx=(px(8), 0))
+        self.history = tk.Frame(page, bg=D_BG)
+        for version, vname, note in core.VERSION_HISTORY:
+            row = tk.Frame(self.history, bg=D_BG)
+            row.pack(fill="x", pady=px(3))
+            current = version == core.VERSION
+            label(row, version, fg=T.accent if current else T.muted, font=F["small_bold"], width=7).pack(
+                side="left", anchor="n")
+            col = tk.Frame(row, bg=D_BG)
+            col.pack(side="left", fill="x", expand=True)
+            label(col, vname + ("  (this version)" if current else ""), fg=T.text, font=F["small_bold"]).pack(
+                anchor="w")
+            label(col, note, fg=T.faint, font=F["small"], wraplength=px(400)).pack(anchor="w")
         self.credits = tk.Frame(page, bg=D_BG)
         for title, names in (("Finds and downloads songs", "spotDL · yt-dlp"),
                              ("Converts audio", "FFmpeg"),
@@ -1411,12 +1453,21 @@ class SettingsDialog(Dialog):
             fill="x", pady=(px(8), 0))
 
     def toggle_credits(self) -> None:
-        if self.credits.winfo_ismapped():
-            self.credits.pack_forget()
-            self.credits_btn.configure(kind="chip")
+        self._toggle(self.credits, self.credits_btn, (self.history, self.history_btn))
+
+    def toggle_history(self) -> None:
+        self._toggle(self.history, self.history_btn, (self.credits, self.credits_btn))
+
+    def _toggle(self, frame, button, other) -> None:
+        """Show one of the folding sections (credits / version history) at a time."""
+        other[0].pack_forget()
+        other[1].configure(kind="chip")
+        if frame.winfo_ismapped():
+            frame.pack_forget()
+            button.configure(kind="chip")
         else:
-            self.credits.pack(fill="x", pady=(px(12), 0))
-            self.credits_btn.configure(kind="chip_on")
+            frame.pack(fill="x", pady=(px(12), 0))
+            button.configure(kind="chip_on")
 
     def fit_to_screen(self, start_tab: int) -> None:
         """Scroll the settings instead of growing past the bottom of small screens."""
@@ -1631,6 +1682,190 @@ class ToolsDialog(Dialog):
                 self.refresh()
 
         self.app.run_bg(work, done)
+
+
+# --------------------------------------------------------------------------
+# Activity panel
+# --------------------------------------------------------------------------
+
+
+class ActivityPanel(Rounded):
+    """A side panel listing what syncs did: songs downloaded, notes and problems,
+    grouped by sync, with filters and Copy / Save."""
+
+    KINDS = {  # kind: (icon, icon colour, text colour)
+        "song": (icon_down, T.accent, T.text),
+        "ok": (icon_check, T.ok, T.text),
+        "warn": (icon_alert, T.warn, T.warn),
+        "err": (icon_cross, T.danger, "#ffb3ba"),
+        "info": (icon_dot, T.faint, T.muted),
+    }
+    FILTERS = ("All", "Downloads", "Problems")
+
+    def __init__(self, parent, app: "App"):
+        super().__init__(parent, fill=T.bg, radius=px(10), outer=T.root, width=px(340))
+        self.pack_propagate(False)
+        self.app = app
+        self.entries: list[tuple[str, str, str]] = []   # (time, kind, text)
+        self.filter = "All"
+        self.unseen_problems = 0
+        self.icons = {}
+
+        head = tk.Frame(self, bg=T.bg, padx=px(18), pady=px(14))
+        head.pack(fill="x")
+        texts = tk.Frame(head, bg=T.bg)
+        texts.pack(side="left", fill="x", expand=True)
+        label(texts, "Activity", font=F["h2"]).pack(anchor="w")
+        self.summary = label(texts, "Nothing yet", fg=T.muted, font=F["small"])
+        self.summary.pack(anchor="w")
+        PillButton(head, "", lambda: app.show_log(False), kind="icon", size="sm", icon=icon_cross).pack(
+            side="right", anchor="n")
+
+        chips = tk.Frame(self, bg=T.bg, padx=px(16))
+        chips.pack(fill="x")
+        self.chips = {}
+        for name in self.FILTERS:
+            chip = PillButton(chips, name, lambda n=name: self.set_filter(n), kind="chip", size="sm")
+            chip.pack(side="left", padx=(0, px(6)))
+            self.chips[name] = chip
+
+        foot = tk.Frame(self, bg=T.bg, padx=px(12), pady=px(10))
+        foot.pack(side="bottom", fill="x")
+        PillButton(foot, "Copy", self.copy, kind="ghost", size="sm").pack(side="left")
+        PillButton(foot, "Save…", self.save, kind="ghost", size="sm").pack(side="left")
+        PillButton(foot, "Clear", self.clear, kind="ghost", size="sm").pack(side="right")
+
+        box = tk.Frame(self, bg=T.bg, padx=px(6))
+        box.pack(fill="both", expand=True, pady=(px(10), 0))
+        self.text = tk.Text(box, bg=T.bg, fg=T.text, bd=0, highlightthickness=0, wrap="word", font=F["small"],
+                            padx=px(10), pady=px(4), state="disabled", cursor="arrow",
+                            selectbackground="#2f4f86", spacing1=px(3), spacing3=px(3))
+        sb = ThinScrollbar(box, command=self.text.yview)
+        self.text.configure(yscrollcommand=sb.set)
+        self.text.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        indent = px(66)
+        self.text.tag_configure("time", foreground=T.faint, font=F["small"])
+        for kind, (_, _, color) in self.KINDS.items():
+            self.text.tag_configure(kind, foreground=color, lmargin2=indent)
+        self.text.tag_configure("header", foreground=T.text, font=F["small_bold"], spacing1=px(12),
+                                spacing3=px(4))
+        self.text.tag_configure("session", foreground=T.accent, font=F["label"], spacing1=px(16), spacing3=px(6))
+        self.empty = tk.Label(box, text="Sync a drive and everything it does shows up here.", bg=T.bg,
+                              fg=T.faint, font=F["small"], wraplength=px(240), justify="center")
+        self.set_filter("All")
+
+    # -- entries --
+    def icon(self, kind: str):
+        if kind not in self.icons:
+            fn, color, _ = self.KINDS[kind]
+            self.icons[kind] = icon_photo(fn, px(18), px(11), color, T.bg, badge=blend(color, T.bg, 0.82))
+        return self.icons[kind]
+
+    @staticmethod
+    def classify(text: str, tag: str) -> tuple[str, str]:
+        """(kind, cleaned text) for a log line."""
+        if tag == "header":
+            return ("session" if text.startswith("Sync started") or text.startswith(core.APP_NAME) else "header",
+                    text)
+        for prefix, kind in (("↓ ", "song"), ("✔ ", "ok"), ("! ", "warn"), ("✖ ", "err")):
+            if text.startswith(prefix):
+                return kind, text[len(prefix):]
+        return {"ok": "ok", "warn": "warn", "err": "err"}.get(tag, "info"), text
+
+    def add(self, text: str, tag: str) -> None:
+        kind, text = self.classify(text, tag)
+        entry = (datetime.now().strftime("%H:%M"), kind, text)
+        self.entries.append(entry)
+        if len(self.entries) > 4000:
+            del self.entries[:1000]
+            self.render()
+        elif self.matches(kind):
+            self.write(entry)
+        if kind in ("warn", "err") and not self.app.log_visible and self.app.busy:
+            self.unseen_problems += 1
+        self.update_summary()
+
+    def matches(self, kind: str) -> bool:
+        if self.filter == "Downloads":
+            return kind in ("song", "session", "header")
+        if self.filter == "Problems":
+            return kind in ("warn", "err", "session")
+        return True
+
+    def write(self, entry) -> None:
+        stamp, kind, text = entry
+        t = self.text
+        t.configure(state="normal")
+        if kind in ("session", "header"):
+            t.insert("end", (text.upper() if kind == "session" else text) + "\n", kind)
+        else:
+            img = self.icon(kind)
+            if img is not None:
+                t.image_create("end", image=img, padx=px(2))
+            t.insert("end", f"  {stamp}  ", "time")
+            t.insert("end", text + "\n", kind)
+        t.see("end")
+        t.configure(state="disabled")
+        self.empty.place_forget()
+
+    def render(self) -> None:
+        t = self.text
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        t.configure(state="disabled")
+        shown = [e for e in self.entries if self.matches(e[1])]
+        for e in shown:
+            self.write(e)
+        if not [e for e in shown if e[1] not in ("session", "header")]:
+            self.empty.configure(text={"Problems": "No problems. Nice!",
+                                       "Downloads": "No songs downloaded yet."}.get(
+                self.filter, "Sync a drive and everything it does shows up here."))
+            self.empty.place(relx=0.5, rely=0.4, anchor="center")
+
+    def set_filter(self, name: str) -> None:
+        self.filter = name
+        for n, chip in self.chips.items():
+            chip.configure(kind="chip_on" if n == name else "chip")
+        self.render()
+
+    def update_summary(self) -> None:
+        songs = sum(1 for e in self.entries if e[1] == "song")
+        problems = sum(1 for e in self.entries if e[1] in ("warn", "err"))
+        parts = []
+        if songs:
+            parts.append(f"{songs} song{'s' if songs != 1 else ''} downloaded")
+        if problems:
+            parts.append(f"{problems} problem{'s' if problems != 1 else ''}")
+        self.summary.configure(text=" · ".join(parts) or "Nothing yet")
+        self.chips["Problems"].configure(text=f"Problems ({problems})" if problems else "Problems")
+        self.app.update_activity_button()
+
+    def plain(self) -> str:
+        return "\n".join(f"{s}  {t}" if k not in ("session", "header") else f"\n== {t} ==" for s, k, t in self.entries)
+
+    def copy(self) -> None:
+        self.app.root.clipboard_clear()
+        self.app.root.clipboard_append(self.plain())
+        Toast(self.app, "Activity copied to clipboard", seconds=3)
+
+    def save(self) -> None:
+        path = filedialog.asksaveasfilename(parent=self.app.root, title="Save activity",
+                                            defaultextension=".txt",
+                                            initialfile=f"MusicDriveSync activity {datetime.now():%Y-%m-%d %H%M}.txt",
+                                            filetypes=[("Text files", "*.txt")])
+        if path:
+            try:
+                Path(path).write_text(self.plain() + "\n", encoding="utf-8")
+                Toast(self.app, "Activity saved", Path(path).name, seconds=3)
+            except OSError as exc:
+                Toast(self.app, "Couldn't save", str(exc), TOAST_WARN)
+
+    def clear(self) -> None:
+        self.entries.clear()
+        self.unseen_problems = 0
+        self.render()
+        self.update_summary()
 
 
 # --------------------------------------------------------------------------
@@ -1875,6 +2110,7 @@ class App:
         if self.chrome:
             self.chrome.build(row=0)
         top_gap = 0 if self.chrome else gap
+        self.top_gap = top_gap
 
         # ===== Sidebar =====
         side = Rounded(r, fill=T.bg, radius=px(10), outer=T.root, width=px(268))
@@ -1908,19 +2144,6 @@ class App:
                                  "Click for Setup & tools.")
         PillButton(bottom, "Settings", lambda: self.open_settings("computer"), kind="nav",
                    icon=icon_sliders).pack(fill="x", pady=(px(6), 0))
-        # a small credit; the full credits are in Settings → About
-        credit = tk.Frame(bottom, bg=T.bg, cursor="hand2", padx=px(12), pady=px(6))
-        credit.pack(fill="x")
-        self.credit_pic = tk.Label(credit, bg=T.bg, image=self.avatar.photo(px(20)) or "")
-        self.credit_pic.pack(side="left", padx=(0, px(8)))
-        credit_text = label(credit, f"Made by {core.APP_AUTHOR}", fg=T.faint, font=F["small"])
-        credit_text.pack(side="left")
-        self.avatar.on_change(lambda: self.credit_pic.configure(image=self.avatar.photo(px(20)) or ""))
-        for w in (credit, self.credit_pic, credit_text):
-            w.bind("<Button-1>", lambda e: self.open_settings("about"))
-            w.bind("<Enter>", lambda e: credit_text.configure(fg=T.text))
-            w.bind("<Leave>", lambda e: credit_text.configure(fg=T.faint))
-        Tooltip(credit, f"{core.APP_NAME} {core.VERSION} · About and credits")
 
         self.drive_hint = label(side, "", fg=T.faint, font=F["small"], wraplength=px(220))
         scroll = ScrollArea(side, T.bg)
@@ -1958,37 +2181,47 @@ class App:
         self.prune_tip = Tooltip(self.chk_prune, "")
         self.btn_drive_settings = PillButton(actions, "", lambda: self.open_settings("drive"), kind="icon",
                                              size="lg", icon=icon_sliders)
-        self.btn_drive_settings.pack(side="right")
+        self.btn_drive_settings.pack(side="right", before=self.btn_sync_sel)
         Tooltip(self.btn_drive_settings, "Drive settings")
         self.btn_open_drive = PillButton(actions, "", lambda: self.cfg and open_path(self.cfg.music_root),
                                          kind="icon", size="lg", icon=icon_open)
-        self.btn_open_drive.pack(side="right", padx=(0, px(4)))
+        self.btn_open_drive.pack(side="right", padx=(0, px(4)), before=self.btn_sync_sel)
         Tooltip(self.btn_open_drive, "Open the music folder")
         self.btn_eject = PillButton(actions, "", self.eject, kind="icon", size="lg", icon=icon_eject)
-        self.btn_eject.pack(side="right", padx=(0, px(4)))
+        self.btn_eject.pack(side="right", padx=(0, px(4)), before=self.btn_sync_sel)
         Tooltip(self.btn_eject, "Eject: safe to unplug the drive or MP3 player afterwards")
+        self.actions = actions
+        actions.bind("<Configure>", lambda e: self.fit_actions(e.width))
+        self.compact = None
 
+        # Header of the list: title and count on the left; search, Add and More on the right.
+        # A grid keeps them aligned on one baseline and lets the search box give way first.
         listhead = tk.Frame(main, bg=T.bg, padx=px(24))
-        listhead.grid(row=2, column=0, sticky="ew", pady=(0, px(6)))
-        label(listhead, "Playlists", font=F["h2"]).pack(side="left")
-        self.count_label = label(listhead, "", fg=T.muted, font=F["small"])
-        self.count_label.pack(side="left", padx=(px(10), 0), pady=(px(4), 0))
-        self.btn_more = PillButton(listhead, "", self.more_menu_open, kind="icon", size="md", icon=icon_dots)
-        self.btn_more.pack(side="right")
-        Tooltip(self.btn_more, "More for the selected playlist")
-        self.btn_add = PillButton(listhead, "Add playlist", self.add_playlist, kind="secondary", size="md",
-                                  icon=icon_plus)
-        self.btn_add.pack(side="right", padx=(0, px(8)))
-        self.search = InputBox(listhead, placeholder="Search playlists", icon=icon_search, width=18,
+        listhead.grid(row=2, column=0, sticky="ew", pady=(px(2), px(8)))
+        listhead.columnconfigure(2, weight=1)
+        title = tk.Frame(listhead, bg=T.bg)
+        title.grid(row=0, column=0, sticky="w")
+        label(title, "Playlists", font=F["h2"]).pack(side="left")
+        self.count_label = label(title, "", fg=T.muted, font=F["small"])
+        self.count_label.pack(side="left", padx=(px(10), 0), pady=(px(5), 0))
+        self.search = InputBox(listhead, placeholder="Search playlists", icon=icon_search, width=20,
                                radius=px(18))
-        self.search.pack(side="right", padx=(0, px(10)))
+        self.search.grid(row=0, column=3, sticky="e", padx=(px(16), px(8)))
+        self.btn_add = PillButton(listhead, "Add playlist", self.add_playlist, kind="primary", size="md",
+                                  icon=icon_plus)
+        self.btn_add.grid(row=0, column=4, sticky="e")
+        Tooltip(self.btn_add, "Add a Spotify playlist to this drive (Ctrl+N)")
+        self.btn_more = PillButton(listhead, "", self.more_menu_open, kind="icon", size="md", icon=icon_dots)
+        self.btn_more.grid(row=0, column=5, sticky="e", padx=(px(4), 0))
+        Tooltip(self.btn_more, "More for the selected playlist")
+        self.listhead = listhead
+        listhead.bind("<Configure>", lambda e: self.fit_listhead(e.width))
+        self.list_compact = None
         self.search.var.trace_add("write", lambda *a: self.refresh_playlists())
         self.btn_folder = self.btn_rename = self.btn_remove = self.btn_more
 
-        split = tk.PanedWindow(main, orient="vertical", bg=T.bg, sashwidth=px(10), bd=0, sashrelief="flat",
-                               showhandle=False)
-        split.grid(row=3, column=0, sticky="nsew", padx=px(14), pady=(0, px(12)))
-        table = tk.Frame(split, bg=T.bg)
+        table = tk.Frame(main, bg=T.bg)
+        table.grid(row=3, column=0, sticky="nsew", padx=px(14), pady=(0, px(12)))
         cols = ("name", "tracks", "removed", "last")
         show = "tree headings" if self.covers.enabled else "headings"
         self.tree = ttk.Treeview(table, columns=cols, show=show, selectmode="extended")
@@ -2024,32 +2257,13 @@ class App:
         self.empty_text.pack(pady=(px(8), 0))
         self.empty_button = PillButton(self.empty, "Add playlist", self.add_playlist, kind="primary", size="md",
                                        icon=icon_plus)
-        split.add(table, minsize=px(150), stretch="always")
-
-        log_card = Rounded(split, fill=T.surface, radius=px(8), outer=T.bg)
-        lt = tk.Frame(log_card, bg=T.surface, padx=px(16), pady=px(8))
-        lt.pack(fill="x")
-        label(lt, "Activity", font=F["bold"]).pack(side="left")
-        PillButton(lt, "Clear", self.clear_log, kind="ghost", size="sm").pack(side="right")
-        logbox = tk.Frame(log_card, bg=T.surface, padx=px(6))
-        logbox.pack(fill="both", expand=True, pady=(0, px(8)))
-        self.text = tk.Text(logbox, bg=T.surface, fg=T.text, bd=0, highlightthickness=0, wrap="word",
-                            font=F["mono"], padx=px(10), pady=px(4), state="disabled",
-                            insertbackground=T.text, selectbackground="#2f4f86", height=6)
-        lsb = ThinScrollbar(logbox, command=self.text.yview)
-        self.text.configure(yscrollcommand=lsb.set)
-        self.text.pack(side="left", fill="both", expand=True)
-        lsb.pack(side="right", fill="y")
-        for tag, color in (("info", T.muted), ("ok", T.ok), ("warn", T.warn), ("err", T.danger),
-                           ("faint", T.faint)):
-            self.text.tag_configure(tag, foreground=color)
-        self.text.tag_configure("header", foreground=T.text, font=F["small_bold"], spacing1=px(8))
-        self.text.tag_configure("time", foreground="#4f5868")
-        self.split, self.log_card, self.log_visible = split, log_card, False
+        # ===== Activity panel (right) =====
+        self.activity = ActivityPanel(r, self)
+        self.log_visible = False
 
         # ===== Bottom bar (like Spotify's player bar) =====
         bar = tk.Frame(r, bg=T.root, padx=px(16), pady=px(12))
-        bar.grid(row=2, column=0, columnspan=2, sticky="ew")
+        bar.grid(row=2, column=0, columnspan=3, sticky="ew")
         bar.columnconfigure(0, weight=3, uniform="bar")
         bar.columnconfigure(1, weight=4, uniform="bar")
         bar.columnconfigure(2, weight=3, uniform="bar")
@@ -2069,14 +2283,20 @@ class App:
         self.progress.pack(fill="x")
         counts = tk.Frame(mid, bg=T.root)
         counts.pack(fill="x")
-        self.left_count = label(counts, "", fg=T.faint, font=F["small"])
+        self.left_count = label(counts, "", fg=T.muted, font=F["small"])
         self.left_count.pack(side="left")
-        self.right_count = label(counts, "", fg=T.faint, font=F["small"])
+        self.pct = label(counts, "", fg=T.text, font=F["small_bold"])
+        self.pct.pack(side="left", expand=True)
+        self.right_count = label(counts, "", fg=T.muted, font=F["small"])
         self.right_count.pack(side="right")
+        self.rate = {"key": None, "start": 0.0, "done0": 0}
         right = tk.Frame(bar, bg=T.root)
         right.grid(row=0, column=2, sticky="e")
-        self.btn_log = PillButton(right, "Show activity", self.toggle_log, kind="ghost", size="sm")
+        self.btn_log = PillButton(right, "Activity", self.toggle_log, kind="ghost", size="sm",
+                                  grow_only=True)
         self.btn_log.pack(side="right")
+        self.activity_light = StatusLight(right, T.root, size=7, glow=False)
+        self.activity_light.pack(side="right", padx=(0, px(2)))
         state = tk.Frame(right, bg=T.root)
         state.pack(side="right", padx=(0, px(14)))
         self.state_light = StatusLight(state, T.root, size=9)
@@ -2174,22 +2394,10 @@ class App:
     # ---------- logging / status ----------
 
     def log(self, text: str, tag: str = "info") -> None:
-        self.text.configure(state="normal")
-        if tag == "header":
-            text = text.upper()
-        else:
-            self.text.insert("end", datetime.now().strftime("%H:%M  "), "time")
-        self.text.insert("end", text + "\n", tag)
-        lines = int(self.text.index("end-1c").split(".")[0])
-        if lines > 3000:
-            self.text.delete("1.0", f"{lines - 2500}.0")
-        self.text.see("end")
-        self.text.configure(state="disabled")
+        self.activity.add(text, tag)
 
     def clear_log(self) -> None:
-        self.text.configure(state="normal")
-        self.text.delete("1.0", "end")
-        self.text.configure(state="disabled")
+        self.activity.clear()
 
     def toggle_log(self) -> None:
         self.show_log(not self.log_visible)
@@ -2198,18 +2406,57 @@ class App:
         if on == self.log_visible:
             return
         if on:
-            self.split.add(self.log_card, minsize=px(120), stretch="always")
-            for delay in (50, 400):  # once now, once after the window has settled
-                self.root.after(delay, self.place_sash)
+            self.activity.grid(row=1, column=2, sticky="nsew", padx=(0, px(8)), pady=(self.top_gap, 0))
+            self.activity.unseen_problems = 0
         else:
-            self.split.forget(self.log_card)
+            self.activity.grid_remove()
         self.log_visible = on
-        self.btn_log.configure(text="Hide activity" if on else "Show activity", kind="chip" if on else "ghost")
+        self.update_activity_button()
 
-    def place_sash(self) -> None:
-        if self.log_visible:
-            h = self.split.winfo_height()
-            self.split.sash_place(0, 0, max(px(150), min(int(h * 0.6), h - px(140))))
+    def fit_listhead(self, width: int) -> None:
+        """Size the search box to the room there is; on narrow windows the count hides
+        and "Add playlist" becomes a round + button."""
+        level = 0 if width >= px(680) else 1 if width >= px(520) else 2
+        if level == self.list_compact:
+            return
+        self.list_compact = level
+        self.search.entry.configure(width=(20, 14, 9)[level])
+        self.search.set_placeholder("Search" if level == 2 else "Search playlists")
+        if level == 2:
+            self.count_label.pack_forget()
+            self.btn_add.configure(text="", kind="play")
+        else:
+            if not self.count_label.winfo_ismapped():
+                self.count_label.pack(side="left", padx=(px(10), 0), pady=(px(5), 0))
+            self.btn_add.configure(text="Add playlist", kind="primary")
+
+    def fit_actions(self, width: int) -> None:
+        """Narrow window (or Activity open): drop "Sync selected" (it's also in the
+        right-click menu) and shorten the clean-up switch's label."""
+        level = 0 if width >= px(760) else 1 if width >= px(600) else 2
+        if level == self.compact:
+            return
+        self.compact = level
+        if level:
+            self.btn_sync_sel.pack_forget()
+        else:
+            self.btn_sync_sel.pack(side="left", padx=(px(18), 0), after=self.btn_sync_all)
+        self.auto_chip.reset_width()
+        self.update_auto_chip(force=True)
+        self.prune_label()
+
+    def update_activity_button(self) -> None:
+        if not hasattr(self, "btn_log"):
+            return
+        problems = self.activity.unseen_problems
+        self.btn_log.configure(text=f"Activity · {problems} new" if (problems and not self.log_visible)
+                               else "Activity", kind="chip_on" if self.log_visible else "ghost")
+        if self.busy:
+            self.activity_light.set(T.accent, pulse=True)
+        elif problems and not self.log_visible:
+            self.activity_light.set(T.warn)
+        else:
+            self.activity_light.set(T.faint)
 
     def set_status(self, text: str) -> None:
         self.status.configure(text=text)
@@ -2219,11 +2466,26 @@ class App:
         self.detail.configure(text=self.fit(text, F["small"], room))
 
     def set_progress(self, index: int, count: int, done: int, total: int) -> None:
+        import time as _time
+
         within = (done / total) if total else 0.0
         value = (index + within) / max(count, 1) * 100
-        self.progress.configure(mode="determinate", value=value)
-        self.left_count.configure(text=f"Playlist {index + 1} of {count}")
-        self.right_count.configure(text=f"{done} / {total} songs" if total else "")
+        self.progress.configure(mode="determinate", value=value, active=self.busy)
+        self.btn_sync_all.ring = value / 100 if self.busy else None
+        self.btn_sync_all.redraw()
+        self.left_count.configure(text=f"Playlist {index + 1} of {count}" if count > 1 else "")
+        self.pct.configure(text=f"{int(value)}%" if self.busy else "")
+        # songs-per-second for this playlist gives a time estimate
+        key = (index, total)
+        now = _time.monotonic()
+        if self.rate["key"] != key:
+            self.rate = {"key": key, "start": now, "done0": done}
+        left = ""
+        got = done - self.rate["done0"]
+        if total and got >= 2 and done < total:
+            secs = (now - self.rate["start"]) / got * (total - done)
+            left = (" · about a minute left" if secs < 90 else f" · about {round(secs / 60)} min left")
+        self.right_count.configure(text=(f"{done} of {total} songs{left}" if total else ""))
         self.root.title(f"{int(value)}%  ·  {core.APP_NAME}")
 
     def now_syncing(self, index: int, count: int, playlist: core.Playlist) -> None:
@@ -2268,26 +2530,31 @@ class App:
             SettingsDialog(self, tab="computer").show()
         elif which == "about":
             dialog = SettingsDialog(self, tab="about")
-            dialog.toggle_credits()
+            dialog.toggle_history()
             dialog.show()
         elif which == "menu" and self.cfg and self.cfg.playlists:
             self.tree.selection_set(self.tree.get_children()[0])
             self.more_menu_open()
         elif which == "syncing" and self.cfg and self.cfg.playlists:
+            import time as _time
+
             self.busy = True
             self.update_buttons()
             self.update_auto_chip()
             self.update_state_light()
+            self.show_log(True)
             pl = self.cfg.playlists[1 % len(self.cfg.playlists)]
+            for text, tag in (("Sync started · 4 playlists", "header"), ("Syncing: Road Trip Anthems", "header"),
+                              ("No changes on Spotify (42 songs, checked in 0.6 s).", "ok"),
+                              ("Syncing: Lo-fi Study Beats", "header"), ("Checking for changes…", "info"),
+                              ("↓ Artist 1 - Track 36", "ok"), ("↓ Artist 2 - Track 37", "ok"),
+                              ("LookupError: No results found for song: Artist 9 - Rare B-Side", "err"),
+                              ("↓ Artist 4 - Track 38", "ok")):
+                self.log(text, tag)
             self.now_syncing(1, 4, pl)
+            self.rate = {"key": (1, 118), "start": _time.monotonic() - 95, "done0": 12}
             self.set_progress(1, 4, 37, 118)
             self.set_detail("Artist 3 - Track 38  ·  Converting")
-            self.show_log(True)
-            for text, tag in (("Syncing: Lo-fi Study Beats", "header"), ("Checking for changes…", "info"),
-                              ("↓ Artist 1 - Track 36", "ok"), ("↓ Artist 2 - Track 37", "ok"),
-                              ("LookupError: No results found for song: Artist 9 - Rare B-Side", "err")):
-                self.log(text, tag)
-            Toast(self, "Auto-sync finished", "12 new songs · 4 playlists")
 
     def check_tools(self, callback: Optional[Callable[[dict], None]] = None) -> None:
         if not self.tool_status:
@@ -2546,8 +2813,9 @@ class App:
 
     # ---------- auto-sync ----------
 
-    def update_auto_chip(self) -> None:
+    def update_auto_chip(self, force: bool = False) -> None:
         cfg = self.cfg
+        short = (getattr(self, "compact", 0) or 0) >= 2
         if not cfg:
             self.auto_chip.configure(text="Auto-sync")
             return
@@ -2566,7 +2834,10 @@ class App:
                 text = f"Next sync in {left // 3600} h {left % 3600 // 60} min"
             else:
                 text = f"Next sync in {left // 60}:{left % 60:02d}"
-        if text != self.auto_chip._text:
+        if short:  # narrow window: just the time
+            text = (text.replace("Next sync in ", "").replace("Auto-sync ", "").replace(" min", "m")
+                    .replace(" h ", "h ").capitalize())
+        if force or text != self.auto_chip._text:
             self.auto_chip.configure(text=text)
 
     def tick(self) -> None:
@@ -2750,11 +3021,17 @@ class App:
                 self.tree.item(row, tags=tags + (["hover"] if add else []))
         self.hover_row = iid
 
+    def prune_label(self) -> None:
+        policy = self.cfg.removed_songs if self.cfg else "keep"
+        level = getattr(self, "compact", 0) or 0
+        base = ("Clean up removed songs", "Clean up", "")[level]
+        self.chk_prune.configure(text=base + (" (auto)" if policy == "delete" else ""))
+
     def update_prune_option(self) -> None:
         """The clean-up switch starts from the drive's setting."""
         policy = self.cfg.removed_songs if self.cfg else "keep"
         self.prune_var.set(policy in ("ask", "delete"))
-        self.chk_prune.configure(text="Clean up removed songs" + (" (auto)" if policy == "delete" else ""))
+        self.prune_label()
         self.prune_tip.text = ("Songs you removed from a playlist on Spotify are deleted from the drive "
                                + ("automatically (Drive settings)." if policy == "delete"
                                   else "after you confirm a list of them."))
@@ -2806,6 +3083,7 @@ class App:
             return
         self.left_count.configure(text="")
         self.right_count.configure(text="")
+        self.pct.configure(text="")
         self.now_art.configure(image=self.icon_small)
         if not self.tools and self.tool_status:
             self.set_status("Helper tools missing")
@@ -2947,7 +3225,11 @@ class App:
         self.update_buttons()
         self.update_auto_chip()
         self.update_state_light()
-        self.progress.configure(mode="determinate", value=0)
+        self.progress.configure(mode="determinate", value=0, active=True)
+        self.btn_sync_all.ring = 0.0
+        self.update_activity_button()
+        what = targets[0].name if len(targets) == 1 else f"{len(targets)} playlists"
+        self.log(f"Sync started · {what}" + (" · automatic" if automatic else ""), "header")
         self.set_status("Auto-sync" if automatic else "Syncing")
         self.set_detail("Starting…")
         prune, yes = (self.prune_var.get(), False) if not automatic else self.cfg.unattended_cleanup()
@@ -2963,12 +3245,17 @@ class App:
         cancelled = bool(self.sync_ui and self.sync_ui.cancelled)
         self.busy = False
         self.sync_ui = None
-        self.progress.configure(value=0 if cancelled else 100)
+        self.progress.configure(value=0 if cancelled else 100, active=False)
+        self.btn_sync_all.ring = None
+        self.btn_sync_all.redraw()
         self.refresh_playlists()
         self.update_auto_chip()
         self.update_state_light()
         songs = f"{self.new_songs} new song{'s' if self.new_songs != 1 else ''}"
         lists = f"{self.sync_count} playlist{'s' if self.sync_count != 1 else ''}"
+        self.log("Stopped" if cancelled else f"Done · {songs}" if success else "Done, with problems",
+                 "info" if cancelled else "ok" if success else "warn")
+        self.update_activity_button()
         self.now_art.configure(image=self.icon_small)
         if cancelled:
             self.set_status("Sync stopped")
@@ -2986,6 +3273,7 @@ class App:
                   TOAST_WARN)
         self.left_count.configure(text="")
         self.right_count.configure(text="")
+        self.pct.configure(text="")
         self.root.title(core.APP_NAME)
         try:
             self.root.bell()

@@ -24,7 +24,9 @@ Automatic syncs never ask questions: songs removed on Spotify are only
 deleted then if the drive is set to "Delete them automatically".
 
 Search the playlist list (Ctrl+F) and click a column title to sort.
-"Show activity" (bottom right) opens a log of everything a sync did.
+"Activity" (bottom right) opens a side panel with everything a sync did:
+songs downloaded, notes and problems, with filters, Copy and Save. A dot
+next to it turns orange when a sync had problems you haven't seen yet.
 Right-click a playlist (or select it and click "...") to sync just that one, open its
 folder, open it in Spotify, rename or remove it.
 
@@ -41,6 +43,11 @@ stereo"); you can change it later in Drive settings -> Device. This:
   * shrinks the album art inside each song to a small standard picture
     the player's screen can show, and saves synced lyrics (.lrc) next to
     each song, which AGPTEK players show while a song plays
+  * makes a playlist file for each playlist that the player's Playlists
+    menu can open: "<playlist>.m3u" at the top of the drive, written the
+    way these players need (Windows-style paths, CRLF line endings).
+    The .m3u8 files other apps use show "no data" on AGPTEK players, so
+    they are not left in the folders.
   * removes hidden "._" files a Mac leaves behind, which players list as
     songs that won't play
   * warns if the drive isn't FAT32 (AGPTEK memory cards must be FAT32)
@@ -121,7 +128,8 @@ TROUBLESHOOTING
 
 ABOUT AND CREDITS
 -----------------
-Settings -> About shows the version, who made the app and the credits
+Settings -> About shows the version and its name, when this copy was
+compiled, the version history, who made the app and the credits
 (spotDL, yt-dlp, FFmpeg, Deno, Pillow, mutagen, Python and Tk).
 The short startup animation can be switched off in Settings -> This computer.
 
