@@ -164,7 +164,9 @@ jobs:
           test -f "$exe"
           test -f "$(cygpath -u "$APPDATA")/Microsoft/Windows/Start Menu/Programs/SpotiBuild.lnk"
           reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\SpotiBuild' /v DisplayVersion
-          python tests/update_test.py "$exe" out/SpotiBuild-Setup-Windows.exe windows-x64 "$exe"
+          wexe="$(cygpath -w "$exe")"   # Python wants a Windows path
+          python tests/update_test.py "$wexe" out/SpotiBuild-Setup-Windows.exe windows-x64 "$wexe"
+          ls -la "$dir"
           "$exe" --uninstall --quiet
           sleep 12
           if [ -e "$dir" ]; then echo "::error::install folder left behind"; ls -la "$dir"; exit 1; fi
