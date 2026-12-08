@@ -38,13 +38,18 @@ def serve(folder: Path) -> str:
 
 def run(program: str, *args: str, env: dict, timeout: int = 600) -> tuple[int, str]:
     r = subprocess.run([program, *args, "--no-color"], capture_output=True, text=True, env=env, timeout=timeout,
-                       stdin=subprocess.DEVNULL)
+                       stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
     out = (r.stdout or "") + (r.stderr or "")
     print(f"$ {Path(program).name} {' '.join(args)}  -> exit {r.returncode}\n{out.strip()}\n")
     return r.returncode, out
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     program, package, key, updated = sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4]
     version = core.VERSION
     feed = Path(tempfile.mkdtemp(prefix="spotibuild-feed-"))
