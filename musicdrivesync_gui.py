@@ -2429,7 +2429,8 @@ class ActivityPanel(Rounded):
         super().__init__(parent, fill=T.bg, radius=px(10), outer=T.root, width=px(340))
         self.pack_propagate(False)
         self.app = app
-        self.entries: list[tuple[str, str, str]] = []   # (time, kind, text)
+        self.entries: list[dict] = []   # time, kind, text, raw lines, count of the same problem…
+        self.dropped = 0                # entries removed so far (keeps line ids unique)
         self.filter = "All"
         self.unseen_problems = 0
         self.icons = {}
@@ -2497,10 +2498,22 @@ class ActivityPanel(Rounded):
         return {"ok": "ok", "warn": "warn", "err": "err"}.get(tag, "info"), text
 
     def add(self, text: str, tag: str) -> None:
+        import time as _time
+
         kind, text = self.classify(text, tag)
-        entry = (datetime.now().strftime("%H:%M"), kind, text)
+        now = datetime.now().strftime("%H:%M")
+        entry = {"id": len(self.entries) + self.dropped, "t": now, "kind": kind, "text": text, "raw": [text],
+                 "count": 1, "key": "", "songs": [], "mt": _time.monotonic()}
+        if kind in ("warn", "err"):
+            key, song, reason, advice = core.friendly_problem(text)
+            if key:
+                if self.merge_problem(kind, key, song, text, reason, advice):
+                    return
+                entry.update(key=key, songs=[song] if song else [], reason=reason, advice=advice,
+                             text=core.problem_text(reason, advice, [song] if song else [], 1))
         self.entries.append(entry)
         if len(self.entries) > 4000:
+            self.dropped += 1000
             del self.entries[:1000]
             self.render()
         elif self.matches(kind):
@@ -2509,6 +2522,35 @@ class ActivityPanel(Rounded):
             self.unseen_problems += 1
         self.update_summary()
 
+    def merge_problem(self, kind, key, song, raw, reason, advice) -> bool:
+        """The same problem again in this sync: count it on the existing line."""
+        import time as _time
+
+        now = _time.monotonic()
+        for e in reversed(self.entries):
+            if e["kind"] == "session":
+                break
+            if e["kind"] not in ("warn", "err") or not e["key"]:
+                continue
+            # spotDL often follows a specific YouTube error with a generic one for the same song
+            if key == "dl" and e["key"] != "dl" and now - e["mt"] < 3:
+                e["raw"].append(raw)
+                return True
+            if e["key"] == key and e["kind"] == kind:
+                e["count"] += 1
+                e["mt"] = now
+                e["t"] = datetime.now().strftime("%H:%M")
+                if song and song not in e["songs"]:
+                    e["songs"].append(song)
+                e["raw"].append(raw)
+                e["text"] = core.problem_text(e["reason"], e["advice"], e["songs"], e["count"])
+                self.rewrite(e)
+                if not self.app.log_visible and self.app.busy:
+                    self.unseen_problems += 1
+                self.update_summary()
+                return True
+        return False
+
     def matches(self, kind: str) -> bool:
         if self.filter == "Downloads":
             return kind in ("song", "session", "header")
@@ -2516,31 +2558,60 @@ class ActivityPanel(Rounded):
             return kind in ("warn", "err", "session")
         return True
 
-    def write(self, entry) -> None:
-        stamp, kind, text = entry
+    def at_bottom(self) -> bool:
+        try:
+            return self.text.yview()[1] >= 0.995
+        except tk.TclError:
+            return True
+
+    def write(self, entry, follow: Optional[bool] = None) -> None:
+        stamp, kind, text = entry["t"], entry["kind"], entry["text"]
         t = self.text
+        follow = self.at_bottom() if follow is None else follow  # don't yank someone reading back
         t.configure(state="normal")
+        tag = f"e{entry['id']}"
         if kind in ("session", "header"):
             t.insert("end", (text.upper() if kind == "session" else text) + "\n", kind)
         else:
             img = self.icon(kind)
             if img is not None:
                 t.image_create("end", image=img, padx=px(2))
-            t.insert("end", f"  {stamp}  ", "time")
-            t.insert("end", text + "\n", kind)
-        t.see("end")
+            t.insert("end", f"  {stamp}  ", ("time", tag + "t"))
+            t.insert("end", text, (kind, tag))
+            t.insert("end", "\n", kind)
         t.configure(state="disabled")
+        if follow:
+            t.yview_moveto(1.0)
         self.empty.place_forget()
+
+    def rewrite(self, entry) -> None:
+        """Update a line in place (a problem that happened again)."""
+        t, tag = self.text, f"e{entry['id']}"
+        ranges = t.tag_ranges(tag)
+        if not ranges:
+            return
+        follow = self.at_bottom()
+        t.configure(state="normal")
+        t.delete(ranges[0], ranges[1])
+        t.insert(ranges[0], entry["text"], (entry["kind"], tag))
+        stamp = t.tag_ranges(tag + "t")
+        if stamp:
+            t.delete(stamp[0], stamp[1])
+            t.insert(stamp[0], f"  {entry['t']}  ", ("time", tag + "t"))
+        t.configure(state="disabled")
+        if follow:
+            t.yview_moveto(1.0)
 
     def render(self) -> None:
         t = self.text
         t.configure(state="normal")
         t.delete("1.0", "end")
         t.configure(state="disabled")
-        shown = [e for e in self.entries if self.matches(e[1])]
+        shown = [e for e in self.entries if self.matches(e["kind"])]
         for e in shown:
-            self.write(e)
-        if not [e for e in shown if e[1] not in ("session", "header")]:
+            self.write(e, follow=False)
+        t.yview_moveto(1.0)
+        if not [e for e in shown if e["kind"] not in ("session", "header")]:
             self.empty.configure(text={"Problems": "No problems. Nice!",
                                        "Downloads": "No songs downloaded yet."}.get(
                 self.filter, "Sync a drive and everything it does shows up here."))
@@ -2553,8 +2624,8 @@ class ActivityPanel(Rounded):
         self.render()
 
     def update_summary(self) -> None:
-        songs = sum(1 for e in self.entries if e[1] == "song")
-        problems = sum(1 for e in self.entries if e[1] in ("warn", "err"))
+        songs = sum(1 for e in self.entries if e["kind"] == "song")
+        problems = sum(e["count"] for e in self.entries if e["kind"] in ("warn", "err"))
         parts = []
         if songs:
             parts.append(f"{songs} song{'s' if songs != 1 else ''} downloaded")
@@ -2565,7 +2636,15 @@ class ActivityPanel(Rounded):
         self.app.update_activity_button()
 
     def plain(self) -> str:
-        return "\n".join(f"{s}  {t}" if k not in ("session", "header") else f"\n== {t} ==" for s, k, t in self.entries)
+        lines = []
+        for e in self.entries:
+            if e["kind"] in ("session", "header"):
+                lines.append(f"\n== {e['text']} ==")
+                continue
+            lines.append(f"{e['t']}  {e['text']}")
+            if e["key"]:  # the original messages, for anyone digging into a problem
+                lines += [f"        {r}" for r in e["raw"]]
+        return "\n".join(lines)
 
     def copy(self) -> None:
         self.app.root.clipboard_clear()
@@ -2585,6 +2664,7 @@ class ActivityPanel(Rounded):
                 Toast(self.app, "Couldn't save", str(exc), TOAST_WARN)
 
     def clear(self) -> None:
+        self.dropped += len(self.entries)
         self.entries.clear()
         self.unseen_problems = 0
         self.render()
@@ -2769,6 +2849,7 @@ class App:
         self.auto_hold_until = datetime.min
         self.hover_row = ""
         self.banner_color = "#1f3f7a"
+        self.syncing_now: Optional[tuple[str, str]] = None  # the playlist being synced
         self.updates = Updates(self)
 
         self.build()
@@ -3107,17 +3188,23 @@ class App:
                       fill=T.text, font=F["label"], anchor="w")
         c.create_text(tx, ay + px(72) * k, text=self.fit(self.drive_name(cfg.root), F["h1"], max_w), fill=T.text,
                       font=F["h1"], anchor="w")
+        self.banner_max_w = max_w
         self.banner_meta = c.create_text(tx, ay + px(114) * k, anchor="w", fill="#e8e8e8", font=F["small_bold"],
-                                         text=self.meta_text())
+                                         text=self.meta_text(max_w))
         try:
             usage = shutil.disk_usage(cfg.root)
             used = (usage.total - usage.free) / usage.total if usage.total else 0
-            bw, by = min(px(260), max_w), ay + px(140) * k
+            free = f"{core.human_size(usage.free)} free of {core.human_size(usage.total)}"
+            if F["small"].measure(free) + px(12) + px(90) > max_w:
+                free = f"{core.human_size(usage.free)} free"  # narrow: keep the part that matters
+            # the bar gives up room so the words always fit beside it
+            bw = max(px(60), min(px(260), max_w - F["small"].measure(free) - px(12)))
+            by = ay + px(140) * k
             c.create_line(tx + 2, by, tx + bw, by, fill="#4a5161", width=px(4), capstyle="round")
             c.create_line(tx + 2, by, tx + max(3, bw * used), by, width=px(4), capstyle="round",
                           fill=T.danger if used > 0.95 else T.warn if used > 0.85 else "#ffffff")
             c.create_text(tx + bw + px(12), by, anchor="w", fill="#cfcfcf", font=F["small"],
-                          text=f"{core.human_size(usage.free)} free of {core.human_size(usage.total)}")
+                          text=self.fit(free, F["small"], max(px(40), max_w - bw - px(12))))
         except OSError:
             pass
 
@@ -3129,10 +3216,21 @@ class App:
             text = text[:-1]
         return text + "…"
 
-    def meta_text(self) -> str:
+    def meta_text(self, max_w: Optional[int] = None) -> str:
+        """The stats line under the drive name; when room is short, the least useful
+        parts drop off instead of the line running out of the header."""
+        parts = self.meta_parts()
+        max_w = max_w or getattr(self, "banner_max_w", 0)
+        if max_w:
+            while len(parts) > 2 and F["small_bold"].measure("  •  ".join(parts)) > max_w:
+                parts.pop()
+            return self.fit("  •  ".join(parts), F["small_bold"], max_w)
+        return "  •  ".join(parts)
+
+    def meta_parts(self) -> list[str]:
         cfg = self.cfg
         if not cfg:
-            return ""
+            return []
         last = cfg.last_synced_at() or max(
             (t for t in (core.parse_time(p.last_synced) for p in cfg.playlists) if t), default=None)
         n = len(cfg.playlists)
@@ -3140,8 +3238,8 @@ class App:
                  f"synced {core.human_ago(last)}" if last else "never synced",
                  cfg.audio_format.upper() + ("" if cfg.bitrate == "auto" else f" {cfg.bitrate}")]
         if cfg.last_result == "problems":
-            parts.insert(3, "last sync had problems")
-        return "  •  ".join(parts)
+            parts.insert(2, "last sync had problems")
+        return parts
 
     # ---------- logging / status ----------
 
@@ -3228,6 +3326,19 @@ class App:
         else:
             self.activity_light.set(T.faint)
 
+    def mark_syncing(self, playlist: Optional[core.Playlist]) -> None:
+        """'Syncing now' in the playlist's row; the one before it reads 'Just now'."""
+        if not self.cfg:
+            return
+        for i, p in enumerate(self.cfg.playlists):
+            iid = str(i)
+            if not self.tree.exists(iid):
+                continue
+            if playlist is not None and (p.url, p.folder) == (playlist.url, playlist.folder):
+                self.tree.set(iid, "last", "Syncing now")
+            elif self.tree.set(iid, "last") == "Syncing now":
+                self.tree.set(iid, "last", "Just now")
+
     def set_status(self, text: str) -> None:
         self.status.configure(text=text)
 
@@ -3243,8 +3354,11 @@ class App:
         self.progress.configure(mode="determinate", value=value, active=self.busy)
         self.btn_sync_all.ring = value / 100 if self.busy else None
         self.btn_sync_all.redraw()
-        self.left_count.configure(text=f"Playlist {index + 1} of {count}" if count > 1 else "")
-        self.pct.configure(text=f"{int(value)}%" if self.busy else "")
+        # left: where we are · middle: the whole sync · right: time left for this playlist
+        songs = f"{done} of {total} songs" if total else ""
+        where = f"Playlist {index + 1} of {count}" if count > 1 else ""
+        self.left_count.configure(text=" · ".join(x for x in (where, songs) if x))
+        self.pct.configure(text=(f"{int(value)}% overall" if count > 1 else f"{int(value)}%") if self.busy else "")
         # songs-per-second for this playlist gives a time estimate
         key = (index, total)
         now = _time.monotonic()
@@ -3254,11 +3368,15 @@ class App:
         got = done - self.rate["done0"]
         if total and got >= 2 and done < total:
             secs = (now - self.rate["start"]) / got * (total - done)
-            left = (" · about a minute left" if secs < 90 else f" · about {round(secs / 60)} min left")
-        self.right_count.configure(text=(f"{done} of {total} songs{left}" if total else ""))
+            left = "about a minute left" if secs < 90 else f"about {round(secs / 60)} min left"
+            if count > 1:
+                left += " in this playlist"
+        self.right_count.configure(text=left)
         self.root.title(f"{int(value)}%  ·  {core.APP_NAME}")
 
     def now_syncing(self, index: int, count: int, playlist: core.Playlist) -> None:
+        self.syncing_now = (playlist.url, playlist.folder)
+        self.mark_syncing(playlist)
         self.set_status(playlist.name)
         self.set_detail("Checking for new songs…")
         art = self.covers.get(self.cfg, playlist, px(48)) if (self.cfg and self.covers.enabled) else None
@@ -3703,6 +3821,8 @@ class App:
         for i, p, tracks, pending in rows:
             extra = {"image": self.covers.get(cfg, p)} if self.covers.enabled else {}
             last = core.human_ago(core.parse_time(p.last_synced)) if p.last_synced else "Never"
+            if self.busy and self.syncing_now == (p.url, p.folder):
+                last = "Syncing now"
             self.tree.insert("", "end", iid=str(i), tags=["pending"] if pending else [], values=(
                 p.name, f"{tracks:,}", f"{pending} kept" if pending else "—", last), **extra)
         n = len(cfg.playlists)
@@ -4021,6 +4141,7 @@ class App:
     def sync_finished(self, success) -> None:
         cancelled = bool(self.sync_ui and self.sync_ui.cancelled)
         self.busy = False
+        self.syncing_now = None
         self.sync_ui = None
         self.progress.configure(value=0 if cancelled else 100, active=False)
         self.btn_sync_all.ring = None

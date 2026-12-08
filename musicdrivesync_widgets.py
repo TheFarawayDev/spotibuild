@@ -1603,10 +1603,14 @@ class ProgressLine(tk.Canvas):
             # glow under the tip
             from PIL import ImageFilter
 
+            # a soft halo behind the end of the fill only: it never spills over the empty track
             glow = Image.new("L", (W, H), 0)
-            gx = b - th / 2
-            ImageDraw.Draw(glow).ellipse((gx - th * 1.6, y0 - th * 0.9, gx + th * 1.6, y0 + th * 1.9), fill=110)
-            glow = glow.filter(ImageFilter.GaussianBlur(th * 0.9))
+            gx = b - th * 1.2
+            ImageDraw.Draw(glow).ellipse((gx - th * 2.2, y0 - th * 0.7, gx + th * 1.0, y0 + th * 1.7), fill=70)
+            glow = glow.filter(ImageFilter.GaussianBlur(th * 0.8))
+            keep = Image.new("L", (W, H), 0)
+            ImageDraw.Draw(keep).rectangle((0, 0, int(b - th * 0.2), H), fill=255)
+            glow = ImageChops_multiply(glow, keep)
             img = Image.composite(Image.new("RGB", (W, H), T.info), img, glow)
             d = ImageDraw.Draw(img)
             d.rounded_rectangle((0, y0, W - 1, y0 + th - 1), th // 2, fill=T.track)

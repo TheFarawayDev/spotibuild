@@ -356,6 +356,17 @@ def main() -> int:
     assert not ok_here and "source" in why  # tests run from source, which never replaces itself
     print("[ok] updater: version order, manifest checks, app pulled out of a .deb")
 
+    # Download problems in plain words, grouped by cause
+    key, who, reason, advice = core.friendly_problem(
+        "YT-DLP download error: A - B: ERROR: [youtube] x: Sign in to confirm you’re not a bot")
+    assert (key, who) == ("bot", "A - B") and "not a bot" in reason, (key, who, reason)
+    assert core.friendly_problem("ERROR: [youtube] abc: Video unavailable")[0] == "gone"
+    assert core.friendly_problem("LookupError: No results found for song: X - Y")[:2] == ("notfound", "X - Y")
+    assert core.friendly_problem("something odd")[0] == ""
+    text = core.problem_text(reason, advice, ["A - B", "C - D"], 4)
+    assert text.startswith("Skipped 4 songs (“A - B”, “C - D” and 2 more): YouTube asked"), text
+    print("[ok] problems: plain-language reasons, grouped counts")
+
     print("All engine tests passed.")
     return 0
 

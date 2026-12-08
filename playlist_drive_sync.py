@@ -75,6 +75,7 @@ LOOKUP_MODES = {
 
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.8.3", "Estuary", "Activity explains download problems in plain words and groups repeats; clearer progress"),
     ("1.8.2", "Wellspring", "Smoother animations: every frame is drawn ahead, so windows never glitch while they move"),
     ("1.8.1", "Meniscus", "Liquid animations: windows, menus and notices drop in, fill out and drain away"),
     ("1.8.0", "Tradewind", "Updates itself: new versions download in the background and install on restart"),
@@ -105,7 +106,7 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.8.2"  # the release workflow stamps this from the git tag
+VERSION = "1.8.3"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -1446,6 +1447,57 @@ def rate_limit_message(settings: Optional["AppSettings"], wait: Optional[int]) -
             "Settings avoids this.")
 _FOUND_RE = re.compile(r"\bFound (\d+) songs in\b")
 _SONG_STATUS_RE = re.compile(r": (Searching|Downloading|Converting|Embedding metadata|Processing|Done)$")
+
+
+# Download problems in plain words: (pattern, group key, reason, advice). Problems with
+# the same key in one sync are shown once with a count instead of a red line per song.
+_PROBLEMS = [
+    (r"confirm your age|age[- ]restricted|inappropriate for some users", "age",
+     "it's age-restricted on YouTube",
+     "A YouTube Music cookies file (Settings › This computer) lets these download."),
+    (r"not a bot|sign in to confirm", "bot", "YouTube asked to check you're not a bot",
+     "Sync again later, or add a YouTube Music cookies file in Settings › This computer."),
+    (r"http error 429|too many requests", "429", "YouTube is limiting downloads right now", "Try again in a while."),
+    (r"http error 403|403: forbidden", "403", "YouTube refused the download (error 403)",
+     "Syncing again usually works."),
+    (r"video unavailable|is not available|private video|removed by the uploader|has been terminated", "gone",
+     "its YouTube video isn't available any more", ""),
+    (r"requested format is not available|no video formats", "format", "YouTube offered no audio for it", ""),
+    (r"timed out|connection (?:reset|refused|aborted)|network is unreachable|name resolution|urlopen error", "net",
+     "the connection dropped", "Syncing again picks it up."),
+    (r"ffmpeg|conversion failed|postprocess", "ffmpeg", "FFmpeg couldn't convert it", ""),
+    (r"yt-dlp download error|audioprovidererror|downloaderror|^error: \[youtube\]", "dl",
+     "YouTube wouldn't let it download", "Syncing again often works; Deno (Setup & tools) fixes most of these."),
+]
+
+
+def friendly_problem(line: str) -> tuple[str, str, str, str]:
+    """(group key, song, reason, advice) for a problem line from spotDL or yt-dlp.
+    Lines that aren't recognised come back as ("", "", line, "")."""
+    text = ANSI_RE.sub("", line).strip()
+    m = re.search(r"no results found for song:\s*(.+)$", text, re.I)
+    if m:
+        return "notfound", m.group(1).strip(), "it isn't on YouTube Music", ""
+    song = ""
+    m = re.match(r"YT-DLP download error:\s*(.+?):\s+(?:ERROR|\w*Error)\b", text)
+    if m:
+        song = m.group(1).strip()
+    lower = text.lower()
+    for pattern, key, reason, advice in _PROBLEMS:
+        if re.search(pattern, lower):
+            return key, song, reason, advice
+    return "", "", text, ""
+
+
+def problem_text(reason: str, advice: str, songs: list[str], count: int) -> str:
+    """'Skipped “A - B”: reason. Advice' / 'Skipped 3 songs (A, B and 1 more): reason. Advice'."""
+    if count <= 1:
+        who = f"“{songs[0]}”" if songs else "a song"
+    else:
+        named = [f"“{x}”" for x in songs[:2]]
+        rest = count - len(named)
+        who = f"{count} songs" + (f" ({', '.join(named)}{f' and {rest} more' if rest > 0 else ''})" if named else "")
+    return f"Skipped {who}: {reason}." + (f" {advice}" if advice else "")
 
 
 def classify_spotdl_line(line: str) -> str:
