@@ -75,6 +75,7 @@ LOOKUP_MODES = {
 
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.8.1", "Meniscus", "Liquid animations: windows, menus and notices drop in, fill out and drain away"),
     ("1.8.0", "Tradewind", "Updates itself: new versions download in the background and install on restart"),
     ("1.7.1", "Lagoon", "A new startup animation with a loading bar that follows real progress"),
     ("1.7.0", "Current", "Finds songs without Spotify's API when it is rate-limited (no keys needed)"),
@@ -103,7 +104,7 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.8.0"  # the release workflow stamps this from the git tag
+VERSION = "1.8.1"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -443,6 +444,7 @@ class AppSettings:
     threads: int = 8          # songs looked up / downloaded at the same time
     speed_version: int = 0    # settings migrations (1: threads default raised from 4 to 8)
     splash: bool = True       # play the short startup animation
+    animations: bool = True   # liquid open/close animations for windows, menus and notices
     slow_until: str = ""      # after Spotify rate-limits us: look up fewer songs at once until then
     lookup: str = "auto"      # how songs are found: see LOOKUP_MODES
     system_title_bar: bool = False  # Windows: use the standard title bar instead of the app's own

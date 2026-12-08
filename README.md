@@ -25,6 +25,7 @@ By **TheFarawayDev**.
   an **Eject** button / `--eject` for safe unplugging.
 - **Setup & tools** screen installs spotDL, FFmpeg and Deno for the user (**Set up everything**).
 - **Updates itself**: new versions download in the background and install on restart.
+- **Liquid animations**: dialogs, menus, notices and the Activity panel drop in, fill out and drain away (switch off in Settings).
 - **Settings**: auto-delete removed songs, quality, file naming, playlist covers (`folder.jpg` and
   one-album-per-playlist art), `.m3u8` playlist files, lyrics, skip explicit, auto-sync on plug-in.
 

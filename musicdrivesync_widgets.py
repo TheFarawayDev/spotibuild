@@ -8,6 +8,8 @@ Everything here only touches Tk from the Tk thread.
 
 from __future__ import annotations
 
+import math
+import time
 import tkinter as tk
 from tkinter import font as tkfont
 from typing import Callable, Optional, Sequence
@@ -127,6 +129,162 @@ def round_image(w: int, h: int, r: int, fill: str, bg: str, outline: Optional[st
         d.rounded_rectangle((0, 0, w * s - 1, h * s - 1), r * s, fill=fill)
     photo = ImageTk.PhotoImage(img.resize((w, h), Image.LANCZOS))
     return _remember(key, photo) if cache else photo
+
+
+# --------------------------------------------------------------------------
+# Liquid motion: things drop in, wobble like a droplet settling, fill their
+# space, and drain or slide away when they close.
+# --------------------------------------------------------------------------
+
+MOTION = {"on": True}  # the app switches this off (Settings, or automated tests)
+
+
+def motion_on() -> bool:
+    return MOTION["on"]
+
+
+def spring(t: float) -> float:
+    """0 → 1 with one soft overshoot and a small slosh back, like liquid settling.
+    Reaches full size about a third of the way in, peaks ~8% over, then settles."""
+    if t >= 1:
+        return 1.0
+    return 1 - math.exp(-4.0 * t) * math.cos(5.0 * t) * (1 - t) ** 0.25
+
+
+def ease_out(t: float) -> float:
+    return 1 - (1 - min(1.0, max(0.0, t))) ** 3
+
+
+def ease_in(t: float) -> float:
+    return min(1.0, max(0.0, t)) ** 2.4
+
+
+def wobble(t: float, amount: float = 0.06, waves: float = 3.0) -> float:
+    """A squash-and-stretch wave that dies down: + wider/shorter, − narrower/taller."""
+    return math.sin(t * math.pi * waves) * (1 - t) ** 2 * amount
+
+
+def animate(widget: tk.Misc, ms: int, step: Callable[[float], None],
+            done: Optional[Callable[[], None]] = None) -> None:
+    """Calls step(t) with t from 0 to 1 over `ms` milliseconds (time based, so slow
+    computers skip frames instead of running long), then done()."""
+    start = time.perf_counter()
+
+    def tick():
+        try:
+            t = min(1.0, (time.perf_counter() - start) * 1000 / max(1, ms))
+            step(t)
+            if t < 1:
+                widget.after(14, tick)
+            elif done:
+                done()
+        except tk.TclError:  # the window went away mid-animation
+            if done:
+                try:
+                    done()
+                except tk.TclError:
+                    pass
+
+    tick()
+
+
+def blob_image(w: int, h: int, bg: str, color: str, shapes: Sequence[tuple]):
+    """One frame of a liquid animation: rounded blobs (cx, cy, bw, bh, radius) in
+    `color` on `bg`, anti-aliased. None without Pillow."""
+    if Image is None or w < 2 or h < 2:
+        return None
+    s = 2
+    img = Image.new("RGB", (w * s, h * s), bg)
+    d = ImageDraw.Draw(img)
+    for cx, cy, bw, bh, r in shapes:
+        if bw < 1 or bh < 1:
+            continue
+        box = ((cx - bw / 2) * s, (cy - bh / 2) * s, (cx + bw / 2) * s, (cy + bh / 2) * s)
+        d.rounded_rectangle(box, max(0, min(r, bw / 2, bh / 2)) * s, fill=color)
+    return ImageTk.PhotoImage(img.resize((w, h), Image.BILINEAR))
+
+
+def window_liquid_open(win: tk.Toplevel, content: tk.Widget, x: int, y: int, w: int, h: int,
+                       ms: int = 460, done: Optional[Callable[[], None]] = None) -> None:
+    """Show a (withdrawn) window as a drop that falls into place, wobbles and fills
+    out to full size. `content` is held at its final size meanwhile, so nothing
+    re-flows: the growing window simply reveals more of it."""
+    if not motion_on():
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        win.deiconify()
+        if done:
+            done()
+        return
+    manager = content.winfo_manager()
+    info = content.pack_info() if manager == "pack" else None
+    content.pack_forget() if manager == "pack" else None
+    content.place(relx=0.5, rely=0.5, anchor="center", width=w, height=h)
+    try:
+        win.attributes("-alpha", 0.0)
+    except tk.TclError:
+        pass
+    drop = max(18, int(h * 0.08))
+
+    def step(t: float) -> None:
+        e = spring(t)
+        wob = wobble(t, 0.07)
+        cw = max(60, int(w * (0.62 + 0.38 * e + wob)))
+        ch = max(40, int(h * (0.62 + 0.38 * e - wob)))
+        fall = (1 - ease_out(min(1.0, t * 1.7))) * drop
+        win.geometry(f"{cw}x{ch}+{x + (w - cw) // 2}+{int(y + (h - ch) / 2 - fall)}")
+        try:
+            win.attributes("-alpha", min(1.0, t * 2.6))
+        except tk.TclError:
+            pass
+
+    def finish() -> None:
+        try:
+            win.geometry(f"{w}x{h}+{x}+{y}")
+            content.place_forget()
+            if info is not None:
+                info.pop("in", None)
+                content.pack(**info)
+            win.attributes("-alpha", 1.0)
+        except tk.TclError:
+            pass
+        if done:
+            done()
+
+    step(0.0)
+    win.deiconify()
+    animate(win, ms, step, finish)
+
+
+def window_liquid_close(win: tk.Toplevel, content: tk.Widget, done: Callable[[], None], ms: int = 230) -> None:
+    """Drain a window away: it narrows a little, drips downwards and fades out."""
+    try:
+        win.update_idletasks()
+        w, h = win.winfo_width(), win.winfo_height()
+        x, y = win.winfo_rootx(), win.winfo_rooty()
+        geo = win.geometry()  # "WxH+X+Y": the position the window manager uses
+        x, y = int(geo.split("+")[1]), int(geo.split("+")[2])
+    except (tk.TclError, ValueError, IndexError):
+        done()
+        return
+    if not motion_on() or w < 20 or h < 20:
+        done()
+        return
+    if content.winfo_manager() == "pack":
+        content.pack_forget()
+    content.place(relx=0.5, rely=0.0, anchor="n", width=w, height=h)
+    slide = max(30, int(h * 0.12))
+
+    def step(t: float) -> None:
+        e = ease_in(t)
+        cw = max(40, int(w * (1 - 0.08 * e)))
+        ch = max(30, int(h * (1 - 0.22 * e)))
+        win.geometry(f"{cw}x{ch}+{x + (w - cw) // 2}+{int(y + e * slide)}")
+        try:
+            win.attributes("-alpha", max(0.0, 1 - t ** 1.4))
+        except tk.TclError:
+            pass
+
+    animate(win, ms, step, done)
 
 
 # Drive tiles: (top colour, bottom colour, glyph colour) for each kind of drive.
@@ -1044,9 +1202,29 @@ def popup_menu(anchor: tk.Misc, items: Sequence, x: Optional[int] = None, y: Opt
         closed["done"] = True
         try:
             top.grab_release()
-            top.destroy()
         except tk.TclError:
             pass
+
+        def gone():
+            try:
+                top.destroy()
+            except tk.TclError:
+                pass
+
+        if motion_on() and not callback:  # dismissed: draw back up like a drop
+            try:
+                h0, w0 = top.winfo_height(), top.winfo_width()
+                gx, gy = top.winfo_rootx(), top.winfo_rooty()
+
+                def shrink(t):
+                    top.geometry(f"{w0}x{max(2, int(h0 * (1 - ease_in(t))))}+{gx}+{gy}")
+                    top.attributes("-alpha", max(0.0, 1 - t))
+
+                animate(top, 140, shrink, gone)
+            except tk.TclError:
+                gone()
+        else:
+            gone()  # a choice was made: get out of the way at once
         if prev_grab is not None:
             try:
                 prev_grab.grab_set()
@@ -1093,8 +1271,36 @@ def popup_menu(anchor: tk.Misc, items: Sequence, x: Optional[int] = None, y: Opt
     x = max(0, min(x, sw - w - 4))
     if y + h > sh - 40:
         y = max(0, (anchor.winfo_rooty() - h - px(4)) if anchor is not root else sh - h - 40)
-    top.geometry(f"{w}x{h}+{x}+{y}")
-    top.deiconify()
+    if motion_on():  # drips open from the top edge and wobbles to its full height
+        try:
+            top.attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
+        body.pack_forget()
+        body.place(x=0, y=0, width=w - 2, height=h - 2)
+
+        def grow(t):
+            e = spring(t)
+            top.geometry(f"{w}x{max(4, int(h * min(1.08, e)))}+{x}+{y}")
+            try:
+                top.attributes("-alpha", min(1.0, t * 3))
+            except tk.TclError:
+                pass
+
+        def grown():
+            try:
+                top.geometry(f"{w}x{h}+{x}+{y}")
+                body.place_forget()
+                body.pack(fill="both", expand=True)
+            except tk.TclError:
+                pass
+
+        grow(0.0)
+        top.deiconify()
+        animate(top, 420, grow, grown)
+    else:
+        top.geometry(f"{w}x{h}+{x}+{y}")
+        top.deiconify()
     top.lift()
 
     def outside(event):

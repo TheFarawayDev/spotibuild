@@ -8,6 +8,7 @@ background thread; widgets are only touched on the Tk thread, via App.post().
 
 from __future__ import annotations
 
+import math
 import os
 import queue
 import re
@@ -1142,11 +1143,17 @@ class DriveItem(Rounded):
 
 
 class Toast:
-    """A notice at the bottom of the window that disappears after a few seconds."""
+    """A notice at the bottom of the window. It falls in as a droplet, splashes out
+    into its pill and fills in; closing draws it back into a drop that slides away."""
+
+    OPEN_MS, CLOSE_MS = 560, 320
 
     def __init__(self, app: "App", title: str, body: str = "", color: str = TOAST_INFO, seconds: float = 5,
                  action: Optional[tuple[str, Callable[[], None]]] = None):
         behind = T.bg  # what the toast floats over
+        self.app, self.color, self.behind = app, color, behind
+        self.closed = False
+        self.fx: Optional[tk.Canvas] = None
         self.frame = Rounded(app.main, fill=color, radius=px(8), outer=behind, padx=px(14), pady=px(10))
         mark = tk.Canvas(self.frame, width=px(22), height=px(22), bg=color, highlightthickness=0, bd=0)
         mark.pack(side="left", padx=(0, px(10)), anchor="n" if body else "center")
@@ -1160,16 +1167,107 @@ class Toast:
             text, fn = action
             PillButton(self.frame, text, lambda: (self.close(), fn()), kind="secondary", size="sm",
                        bg=color).pack(side="left", padx=(px(16), 0))
-        self.frame.place(relx=0.5, rely=1.0, y=-px(20), anchor="s")
         for w in [self.frame, mark, texts] + list(texts.winfo_children()):
             w.bind("<Button-1>", lambda e: self.close())
-        app.root.after(int(seconds * 1000), self.close)
+        if wg.motion_on() and Image is not None:
+            self.splash_in()
+        else:
+            self.place_frame()
+        app.root.after(int(seconds * 1000) + self.OPEN_MS, self.close)
+
+    def place_frame(self) -> None:
+        self.frame.place(relx=0.5, rely=1.0, y=-px(20), anchor="s")
+
+    # -- the droplet --
+    def _canvas(self):
+        self.frame.update_idletasks()
+        self.w, self.h = self.frame.winfo_reqwidth(), self.frame.winfo_reqheight()
+        self.pad = px(18)  # room for the wobble and the splash
+        cw, ch = self.w + 2 * self.pad, self.h + self.pad
+        c = tk.Canvas(self.app.main, width=cw, height=ch, bg=self.behind, highlightthickness=0, bd=0)
+        c.place(relx=0.5, rely=1.0, y=-px(20) + self.pad // 2, anchor="s")
+        self.fx, self.cw, self.ch = c, cw, ch
+        return c
+
+    def _draw(self, shapes) -> None:
+        img = wg.blob_image(self.cw, self.ch, self.behind, self.color, shapes)
+        if img is not None and self.fx is not None:
+            self.fx.delete("all")
+            self.fx.create_image(0, 0, image=img, anchor="nw")
+            self.fx.image = img
+
+    def splash_in(self) -> None:
+        self._canvas()
+        w, h, pad = self.w, self.h, self.pad
+        cx, cy = self.cw / 2, pad / 2 + h / 2
+        d = min(h * 0.62, px(30))
+        r_final = px(8)
+
+        def step(t):
+            if t < 0.3:  # a drop falls into place, stretched by its speed
+                u = wg.ease_in(t / 0.3)
+                y = d / 2 + (cy - d / 2) * u
+                self._draw([(cx, y, d * (1 - 0.12 * u), d * (1 + 0.22 * u), d)])
+                return
+            u = (t - 0.3) / 0.7  # it splashes out into the pill and settles
+            e = wg.spring(u)
+            bw = d + (w - d) * e
+            bh = (d + (h - d) * min(1.0, e * 1.15)) * (1 - wg.wobble(u, 0.16, 3))
+            r = r_final + (bh / 2 - r_final) * (1 - wg.ease_out(u)) ** 2
+            shapes = [(cx, cy, bw, bh, r)]
+            if u < 0.55:  # two little droplets thrown out by the splash
+                k = u / 0.55
+                for side in (-1, 1):
+                    shapes.append((cx + side * (bw / 2 + k * pad * 1.6), cy - math.sin(k * math.pi) * h * 0.45,
+                                   d * 0.24 * (1 - k), d * 0.24 * (1 - k), d))
+            self._draw(shapes)
+
+        def filled():
+            if self.fx is not None:
+                self.fx.destroy()
+                self.fx = None
+            if not self.closed:
+                self.place_frame()  # the text fills in
+
+        wg.animate(self.app.root, self.OPEN_MS, step, filled)
 
     def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
         try:
-            self.frame.destroy()
+            animated = wg.motion_on() and Image is not None and self.frame.winfo_ismapped()
         except tk.TclError:
-            pass
+            animated = False
+        if not animated:
+            self._gone()
+            return
+        self.frame.place_forget()
+        self._canvas()
+        w, h, pad = self.w, self.h, self.pad
+        cx, cy = self.cw / 2, pad / 2 + h / 2
+        d = min(h * 0.62, px(30))
+
+        def step(t):
+            if t < 0.55:  # the pill draws itself back into a drop
+                u = wg.ease_in(t / 0.55)
+                bw = w - (w - d) * u
+                bh = h - (h - d) * u
+                self._draw([(cx, cy, bw, bh, px(8) + (bh / 2 - px(8)) * u)])
+            else:  # …that slides away downwards
+                u = wg.ease_in((t - 0.55) / 0.45)
+                self._draw([(cx, cy + u * (self.ch - cy + d), d * (1 - 0.15 * u), d * (1 + 0.2 * u), d)])
+
+        wg.animate(self.app.root, self.CLOSE_MS, step, self._gone)
+
+    def _gone(self) -> None:
+        for w in (self.fx, self.frame):
+            try:
+                if w is not None:
+                    w.destroy()
+            except tk.TclError:
+                pass
+        self.fx = None
 
 
 class Updates:
@@ -1304,6 +1402,7 @@ class Updates:
         try:
             updater.relaunch(target)
         finally:
+            self.app.quitting = True
             self.app.root.destroy()
 
     def install_on_quit(self) -> None:
@@ -1377,6 +1476,8 @@ class Dialog(tk.Toplevel):
         outer = tk.Frame(self, bg=D_BG, padx=px(28), pady=px(24), highlightthickness=1,
                          highlightbackground=T.border)
         outer.pack(fill="both", expand=True)
+        self.outer = outer
+        self._closing = False
         if heading:
             label(outer, heading, font=F["h2"]).pack(fill="x")
         if subtitle:
@@ -1402,6 +1503,30 @@ class Dialog(tk.Toplevel):
         self.result = None
         self.destroy()
 
+    def destroy(self):
+        """Closing drains the dialog away (unless the whole app is closing)."""
+        if self._closing or getattr(self.app, "quitting", False) or not wg.motion_on():
+            return tk.Toplevel.destroy(self)
+        try:
+            viewable = bool(self.winfo_viewable())
+        except tk.TclError:
+            viewable = False
+        if not viewable:
+            return tk.Toplevel.destroy(self)
+        self._closing = True
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+
+        def gone():
+            try:
+                tk.Toplevel.destroy(self)
+            except tk.TclError:
+                pass
+
+        wg.window_liquid_close(self, self.outer, gone)
+
     def show(self):
         splash = getattr(self.app, "splash", None)
         if splash and not splash.done:  # a question needs answering: don't hide it behind the intro
@@ -1411,8 +1536,7 @@ class Dialog(tk.Toplevel):
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
         x = parent.winfo_rootx() + (parent.winfo_width() - w) // 2
         y = parent.winfo_rooty() + max(0, (parent.winfo_height() - h) // 3)
-        self.geometry(f"+{max(0, x)}+{max(0, y)}")
-        self.deiconify()
+        wg.window_liquid_open(self, self.outer, max(0, x), max(0, y), w, h)
         dark_title_bar(self, D_BG)
         try:
             self.wait_visibility()
@@ -1737,6 +1861,10 @@ class SettingsDialog(Dialog):
         self.splash = tk.BooleanVar(value=s.splash)
         self.field_label(pc_tab, "Window")
         Toggle(pc_tab, "Play the startup animation", self.splash).pack(anchor="w", pady=(0, px(6)))
+        self.animations = tk.BooleanVar(value=s.animations)
+        Toggle(pc_tab, "Liquid animations", self.animations,
+               sub="Windows, menus and notices drop in and fill out, then drain away.").pack(
+            anchor="w", pady=(0, px(6)))
         if IS_WINDOWS:
             Toggle(pc_tab, "Use the app's own dark title bar", self.title_bar,
                    sub="Switch off to use the standard Windows title bar (after restarting the app).").pack(anchor="w")
@@ -2010,6 +2138,9 @@ class SettingsDialog(Dialog):
         s.auto_sync, s.threads = self.auto_sync.get(), int(self.threads.get() or 8)
         s.system_title_bar = not self.title_bar.get()
         s.splash = self.splash.get()
+        s.animations = self.animations.get()
+        if not self.app.smoke_test:
+            wg.MOTION["on"] = s.animations
         s.auto_update = self.auto_update.get()
         s.lookup = next((k for k, v in self.lookup_names.items() if v == self.lookup.get()), "auto")
         s.save()
@@ -2511,6 +2642,9 @@ class App:
                 pass
         root.iconphoto(True, self.icon)
         self.settings = core.AppSettings.load()
+        self.quitting = False
+        # Liquid open/close animations (off in automated runs unless asked for)
+        wg.MOTION["on"] = self.settings.animations and (not smoke_test or bool(os.environ.get("MDS_ANIMATE")))
         self.chrome: Optional[WindowChrome] = None
         if IS_WINDOWS and not self.settings.system_title_bar and not os.environ.get("MDS_SYSTEM_TITLEBAR"):
             try:
@@ -2777,8 +2911,16 @@ class App:
         self.empty_button = PillButton(self.empty, "Add playlist", self.add_playlist, kind="primary", size="md",
                                        icon=icon_plus)
         # ===== Activity panel (right) =====
-        self.activity = ActivityPanel(r, self)
+        # The panel sits in a holder whose width slides open, so the panel itself
+        # never re-flows while it moves.
+        self.activity_w = px(340)
+        self.activity_holder = tk.Frame(r, bg=T.root, width=self.activity_w, height=1)
+        self.activity_holder.grid_propagate(False)
+        self.activity_holder.pack_propagate(False)
+        self.activity = ActivityPanel(self.activity_holder, self)
+        self.activity.place(x=0, y=0, width=self.activity_w, relheight=1)
         self.log_visible = False
+        self._log_anim = 0
 
         # ===== Bottom bar (like Spotify's player bar) =====
         bar = tk.Frame(r, bg=T.root, padx=px(16), pady=px(12))
@@ -2929,11 +3071,27 @@ class App:
     def show_log(self, on: bool) -> None:
         if on == self.log_visible:
             return
+        holder, full = self.activity_holder, self.activity_w
+        self._log_anim += 1
+        run = self._log_anim  # a newer open/close takes over from this one
         if on:
-            self.activity.grid(row=1, column=2, sticky="nsew", padx=(0, px(8)), pady=(self.top_gap, 0))
             self.activity.unseen_problems = 0
+            holder.configure(width=0 if wg.motion_on() else full)
+            holder.grid(row=1, column=2, sticky="nsew", padx=(0, px(8)), pady=(self.top_gap, 0))
+            if wg.motion_on():  # slides in and sloshes to a stop
+                wg.animate(self.root, 380, lambda t: run == self._log_anim and holder.configure(
+                    width=max(1, int(full * wg.spring(t)))))
+        elif wg.motion_on():
+            start = holder.winfo_width() or full
+
+            def gone():
+                if run == self._log_anim:
+                    holder.grid_remove()
+
+            wg.animate(self.root, 220, lambda t: run == self._log_anim and holder.configure(
+                width=max(1, int(start * (1 - wg.ease_in(t))))), gone)
         else:
-            self.activity.grid_remove()
+            holder.grid_remove()
         self.log_visible = on
         self.update_activity_button()
 
@@ -3844,6 +4002,7 @@ class App:
                 self.sync_ui.cancel()
         if not self.smoke_test:
             self.updates.install_on_quit()
+        self.quitting = True
         self.root.destroy()
 
 
