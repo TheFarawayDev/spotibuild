@@ -113,6 +113,21 @@ SPEED
   player much faster.
 
 
+FINDING SONGS WITHOUT SPOTIFY'S API
+-----------------------------------
+Settings -> This computer -> Finding songs:
+  * Automatic (recommended): spotDL and Spotify's API as usual; after
+    Spotify rate-limits the API (even with your own keys), SpotiBuild
+    switches to its own finder for the next hour.
+  * Public page only: never uses Spotify's API, so no keys and no Spotify
+    rate limits. SpotiBuild reads the song list from the playlist's public
+    Spotify page (the first 100 songs), finds each song on YouTube Music,
+    downloads it and adds the title, artists, album, year and cover.
+  * Spotify's API only: always spotDL (any playlist size).
+Files have the same names either way, so you can switch at any time
+without anything downloading twice.
+
+
 TROUBLESHOOTING
 ---------------
 * "YT-DLP download error": install Deno and update spotDL in Setup & tools.

@@ -280,6 +280,42 @@ def main() -> int:
     assert args[args.index("--threads") + 1] == "2", args
     print("[ok] rate limits: advice fits whether you have your own keys; fewer look-ups at once afterwards")
 
+    # SpotiBuild's own finder: song list from the public embed page, no Spotify API
+    page = ('<script id="__NEXT_DATA__" type="application/json">' + json.dumps({"props": {"pageProps": {"state": {
+        "data": {"entity": {"trackList": [
+            {"uri": "spotify:track:" + "D" * 22, "title": "Song: One?", "subtitle": "Alpha,\u00a0Beta", "duration": 200000},
+            {"uri": "spotify:track:" + "E" * 22, "title": "Two", "subtitle": "Gamma", "duration": 180000,
+             "isExplicit": True}]}}}}}}) + "</script>")
+    tl = core.parse_embed_tracklist(page)
+    assert [t["artists"] for t in tl] == [["Alpha", "Beta"], ["Gamma"]] and tl[1]["explicit"], tl
+    dcfg = core.DriveConfig(root=work / "direct")
+    dcfg.initialize("Music", "mp3")
+    dpl = core.Playlist(url="https://open.spotify.com/playlist/" + "P" * 22, folder="Mix", name="Mix")
+    dcfg.playlists.append(dpl)
+    assert core.direct_file_name(dcfg, tl[0], 1, 2) == "Alpha, Beta - Song- One.mp3"  # like spotDL
+    ddir = dcfg.playlist_dir(dpl)
+    ddir.mkdir(parents=True)
+    (ddir / "Gamma - Two.mp3").write_bytes(b"x")  # already on the drive: not downloaded again
+    real_embed = core.fetch_embed
+    os.environ[core.ENV_DIRECT] = json.dumps([sys.executable, str(HERE / "fake_direct.py")])
+    try:
+        core.fetch_embed = lambda pid, cached=True: ([t["id"] for t in tl], [dict(t) for t in tl])
+        st = core.AppSettings(lookup="public")
+        tools_any = core.Tools(["this-command-does-not-exist"], "4.6.0", "ffmpeg")
+        assert core.sync_playlist(tools_any, dcfg, dpl, None, False, ui, st)
+        assert sorted(p.name for p in ddir.glob("*.mp3")) == ["Alpha, Beta - Song- One.mp3", "Gamma - Two.mp3"]
+        quick = json.loads((ddir / core.QUICK_NAME).read_text())
+        assert quick["complete"] and quick["order"][0] == "Alpha, Beta - Song- One.mp3", quick
+        # automatic mode uses it after Spotify rate-limited us
+        st_auto = core.AppSettings()
+        assert not core.use_own_finder(st_auto)
+        st_auto.slow_until = (core.datetime.now() + core.timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%S")
+        assert core.use_own_finder(st_auto)
+    finally:
+        core.fetch_embed = real_embed
+        os.environ.pop(core.ENV_DIRECT, None)
+    print("[ok] own finder: songs from Spotify's public page, spotDL-style names, existing files kept")
+
     print("All engine tests passed.")
     return 0
 
