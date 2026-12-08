@@ -42,6 +42,7 @@ def main() -> int:
     os.environ["FAKE_PLAYLIST"] = str(plist)
     cfg = core.DriveConfig.load(drive)
     cfg.initialize("Music", "mp3")
+    cfg.sync_every = 0  # manual steps first; auto-sync is tested at the end
     pl = core.create_playlist(cfg, "37i9dQZF1DXcBWIGoYBM5M", "Test Mix", "Test Mix")
     folder = cfg.playlist_dir(pl)
 
@@ -87,9 +88,23 @@ def main() -> int:
         elif s == 4:
             check([p.name for p in folder.glob("*.mp3")] == ["Artist - Song 4.mp3"], "auto-delete should remove song 3")
             check(answers == ["Clean up removed songs"], f"auto-delete must not ask, got {answers}")
-            check(not app.errors, f"window errors: {app.errors}")
-            root.destroy()
-            return
+            # Auto-sync: last synced 10 minutes ago, every 5 minutes -> the app syncs by itself
+            plist.write_text(json.dumps([song(4), song(5)]))
+            from datetime import datetime, timedelta
+            app.cfg.last_synced = (datetime.now() - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S")
+            app.set_interval(5)
+            state["auto_from"] = app.cfg.last_synced
+        elif s == 5:
+            if not (folder / "Artist - Song 5.mp3").exists():
+                state["step"] -= 1  # wait for the scheduler (checks every second)
+            else:
+                on_disk = core.DriveConfig.load(drive)
+                check(on_disk.last_synced > state["auto_from"], "auto-sync should update last_synced on the drive")
+                check(on_disk.sync_every == 5, "interval should be saved on the drive")
+                check(app.tile_auto.value.cget("text") not in ("Due now", "—"), "countdown should restart")
+                check(not app.errors, f"window errors: {app.errors}")
+                root.destroy()
+                return
         state["step"] += 1
         root.after(300, step)
 
@@ -99,7 +114,7 @@ def main() -> int:
     if state["failed"]:
         print("FAIL:", state["failed"])
         return 1
-    print("[ok] window: sync, keep removed, clean up after confirmation, auto-delete setting")
+    print("[ok] window: sync, keep removed, clean up after confirmation, auto-delete, auto-sync every 5 min")
     print("GUI test passed.")
     return 0
 

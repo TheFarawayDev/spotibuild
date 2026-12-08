@@ -124,6 +124,26 @@ def main() -> int:
     assert not ui.questions and not (folder2 / "Artist - Song 2.m4a").exists(), (ui.questions, list(folder2.iterdir()))
     print("[ok] auto-delete setting removes songs without asking")
 
+    # Drive-wide "last synced" + automatic sync schedule (stored in the drive's file)
+    from datetime import datetime, timedelta
+    on_disk = core.DriveConfig.load(work)
+    assert on_disk.last_synced and on_disk.last_result == "ok", (on_disk.last_synced, on_disk.last_result)
+    assert on_disk.sync_every == core.DEFAULT_SYNC_EVERY == 5
+    raw = json.loads((work / core.CONFIG_NAME).read_text())
+    assert raw["last_synced"] == on_disk.last_synced and raw["sync_every"] == 5
+    now = on_disk.last_synced_at()
+    assert not on_disk.sync_due(now + timedelta(minutes=4))
+    assert on_disk.sync_due(now + timedelta(minutes=5))
+    on_disk.sync_every = 0
+    assert on_disk.next_sync_at() is None and not on_disk.sync_due(now + timedelta(days=9))
+    on_disk.sync_every = 60
+    on_disk.save()
+    assert core.DriveConfig.load(work).sync_every == 60
+    assert core.human_interval(5) == "Every 5 min" and core.human_interval(0) == "Off"
+    assert core.human_ago(datetime.now() - timedelta(minutes=3)) == "3 min ago"
+    assert on_disk.unattended_cleanup() == (True, True)  # drive is set to delete automatically
+    print("[ok] last synced time and auto-sync interval saved on the drive")
+
     # Cover art helpers
     page = ('<meta property="og:title" content="Road &amp; Trip"/>'
             '<meta property="og:image" content="https://i.scdn.co/image/abc"/>')

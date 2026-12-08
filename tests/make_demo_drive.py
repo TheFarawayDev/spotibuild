@@ -2,6 +2,7 @@
 and GUI smoke tests.   Usage:  python tests/make_demo_drive.py <folder>"""
 
 import json
+from datetime import datetime, timedelta
 import sys
 from pathlib import Path
 
@@ -54,6 +55,8 @@ def main(root: Path) -> None:
     (root / ".music_drive_sync.json").write_text(json.dumps({
         "app": "MusicDriveSync", "config_version": 1, "music_dir": "Music", "audio_format": "mp3",
         "output_template": "{artists} - {title}.{output-ext}", "extra_spotdl_args": [],
+        "last_synced": (datetime.now() - timedelta(minutes=2, seconds=13)).strftime("%Y-%m-%dT%H:%M:%S"),
+        "last_result": "ok", "sync_every": 5,
         "playlists": playlists}, indent=2))
 
 
