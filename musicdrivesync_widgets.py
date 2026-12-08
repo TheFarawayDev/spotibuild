@@ -178,13 +178,31 @@ def icon_plus(c, cx, cy, s, color):
 
 
 def icon_sync(c, cx, cy, s, color):
-    w = max(2, s // 8)
-    r = s / 2
-    c.create_arc(cx - r, cy - r, cx + r, cy + r, start=20, extent=150, style="arc", outline=color, width=w)
-    c.create_arc(cx - r, cy - r, cx + r, cy + r, start=200, extent=150, style="arc", outline=color, width=w)
-    a = s * 0.28
-    c.create_polygon(cx + r - a, cy - a * 0.2, cx + r + a, cy - a * 0.2, cx + r, cy + a, fill=color, outline=color)
-    c.create_polygon(cx - r - a, cy + a * 0.2, cx - r + a, cy + a * 0.2, cx - r, cy - a, fill=color, outline=color)
+    """Two clockwise arcs chasing each other, each ending in an arrowhead that
+    follows the curve (the usual "sync / refresh" symbol)."""
+    import math
+
+    w = max(1.6, s / 8.5)               # stroke
+    r = s / 2 - w * 0.9                 # leave room for the arrowheads
+    head_len, head_half = w * 2.5, w * 1.55
+    sweep = 112
+    for start in (12, 192):             # Tk angles: counter-clockwise from 3 o'clock
+        c.create_arc(cx - r, cy - r, cx + r, cy + r, start=start, extent=sweep, style="arc",
+                     outline=color, width=w)
+        # round cap where the arc begins (its counter-clockwise end)
+        tail = math.radians(start + sweep)
+        tx, ty = cx + r * math.cos(tail), cy - r * math.sin(tail)
+        c.create_oval(tx - w / 2, ty - w / 2, tx + w / 2, ty + w / 2, fill=color, outline=color)
+        # arrowhead at the clockwise end, pointing along the curve
+        a = math.radians(start)
+        px_, py_ = cx + r * math.cos(a), cy - r * math.sin(a)
+        dx, dy = math.sin(a), math.cos(a)          # clockwise tangent on screen
+        nx, ny = math.cos(a), -math.sin(a)         # outward normal
+        bx, by = px_ - dx * w * 0.35, py_ - dy * w * 0.35
+        c.create_polygon(bx + dx * head_len, by + dy * head_len,
+                         bx + nx * head_half, by + ny * head_half,
+                         bx - nx * head_half, by - ny * head_half,
+                         fill=color, outline=color)
 
 
 def icon_play(c, cx, cy, s, color):
@@ -297,6 +315,9 @@ class _PilPen:
         self.d.polygon(self._p(coords), fill=fill, outline=outline)
 
     def create_oval(self, x0, y0, x1, y1, fill=None, outline=None, width=1, **_):
+        if not fill:  # outlined ring: keep the stroke centred like Tk does
+            g = width / 2
+            x0, y0, x1, y1 = x0 - g, y0 - g, x1 + g, y1 + g
         (a, b), (c, d) = self._p((x0, y0, x1, y1))
         self.d.ellipse((a, b, c, d), fill=fill, outline=outline if not fill else None,
                        width=max(1, int(round(width * self.k))))
@@ -306,7 +327,9 @@ class _PilPen:
         self.d.rectangle((a, b, c, d), fill=fill or None, outline=outline or None)
 
     def create_arc(self, x0, y0, x1, y1, start=0, extent=90, outline=None, width=1, **_):
-        (a, b), (c, d) = self._p((x0, y0, x1, y1))
+        # Tk centres the stroke on the outline; Pillow draws it inside the box.
+        g = width / 2
+        (a, b), (c, d) = self._p((x0 - g, y0 - g, x1 + g, y1 + g))
         # Tk measures angles counter-clockwise, Pillow clockwise.
         self.d.arc((a, b, c, d), -(start + extent), -start, fill=outline, width=max(1, int(round(width * self.k))))
 
