@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SpotiBuild
+GenericName=Playlist sync
+Comment=Keep Spotify playlists in sync on USB drives and MP3 players
+Exec=spotibuild
+Icon=spotibuild
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+Keywords=spotify;playlist;mp3;usb;music;sync;
+StartupWMClass=SpotiBuild

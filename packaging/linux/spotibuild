@@ -1,0 +1,15 @@
+#!/bin/sh
+# Starts SpotiBuild. The app keeps itself up to date by putting newer versions in
+# ~/.local/share/SpotiBuild/app (the packaged copy in /opt only root can change);
+# whichever copy is newer runs.
+SYS_DIR=/opt/spotibuild
+USR_DIR="$HOME/.local/share/SpotiBuild/app"
+if [ -x "$USR_DIR/SpotiBuild" ] && [ -f "$USR_DIR/version" ]; then
+  sys_v=$(cat "$SYS_DIR/version" 2>/dev/null || echo 0)
+  usr_v=$(cat "$USR_DIR/version")
+  newest=$(printf '%s\n%s\n' "$sys_v" "$usr_v" | sort -V | tail -n 1)
+  if [ "$usr_v" != "$sys_v" ] && [ "$newest" = "$usr_v" ]; then
+    exec "$USR_DIR/SpotiBuild" "$@"
+  fi
+fi
+exec "$SYS_DIR/SpotiBuild" "$@"

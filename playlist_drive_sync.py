@@ -75,6 +75,7 @@ LOOKUP_MODES = {
 
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.8.0", "Tradewind", "Updates itself: new versions download in the background and install on restart"),
     ("1.7.1", "Lagoon", "A new startup animation with a loading bar that follows real progress"),
     ("1.7.0", "Current", "Finds songs without Spotify's API when it is rate-limited (no keys needed)"),
     ("1.6.1", "Seaglass", "MusicDriveSync is now called SpotiBuild"),
@@ -102,7 +103,7 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.7.1"  # the release workflow stamps this from the git tag
+VERSION = "1.8.0"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -445,6 +446,8 @@ class AppSettings:
     slow_until: str = ""      # after Spotify rate-limits us: look up fewer songs at once until then
     lookup: str = "auto"      # how songs are found: see LOOKUP_MODES
     system_title_bar: bool = False  # Windows: use the standard title bar instead of the app's own
+    auto_update: bool = True  # download new versions in the background; they install on restart
+    update_checked: str = ""  # when the last update check finished (ISO time)
 
     @classmethod
     def load(cls) -> "AppSettings":
@@ -2724,8 +2727,27 @@ def parse_args(argv: Optional[list[str]]) -> argparse.Namespace:
     parser.add_argument("--check", action="store_true", help="check for spotDL and FFmpeg, then exit")
     parser.add_argument("--no-color", action="store_true", help="plain output without colors")
     parser.add_argument("--version", action="store_true", help="print the version and exit")
+    parser.add_argument("--check-update", action="store_true", help="see whether a newer SpotiBuild is out")
+    parser.add_argument("--update", action="store_true",
+                        help="download and install the newest SpotiBuild (used the next time it opens)")
+    parser.add_argument("--install", action="store_true", help="Windows: install SpotiBuild for this user")
+    parser.add_argument("--uninstall", action="store_true", help="Windows: remove SpotiBuild")
+    parser.add_argument("--quiet", action="store_true", help="with --install/--uninstall: no window, no questions")
+    parser.add_argument("--no-desktop", action="store_true", help="with --install: no desktop shortcut")
+    parser.add_argument("--setup-tools", action="store_true", help=argparse.SUPPRESS)  # after Setup
     parser.add_argument("--smoke-test", type=float, metavar="SECONDS", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
+
+
+def argv_has_work(args: argparse.Namespace) -> bool:
+    return bool(args.cli or args.sync_all or args.add or args.list_drives or args.check or args.watch
+                or args.every is not None or args.device or args.eject or args.version or args.path
+                or args.check_update or args.update)
+
+
+def _is_setup_program() -> bool:
+    """The Windows download is the app named SpotiBuild-Setup…exe: it opens the installer."""
+    return FROZEN and IS_WINDOWS and "setup" in Path(sys.executable).stem.lower()
 
 
 def gui_available() -> bool:
@@ -2750,13 +2772,30 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.version:
         print(f"{APP_NAME} {VERSION}")
         return 0
+    if args.install or args.uninstall or (not argv_has_work(args) and _is_setup_program()):
+        import musicdrivesync_setup as setup
+
+        if args.uninstall:
+            return setup.run_uninstall(args.quiet, args.smoke_test)
+        return setup.run_install(args.quiet, desktop=not args.no_desktop, smoke=args.smoke_test)
+    if args.check_update or args.update:
+        import musicdrivesync_update as updater
+
+        return updater.run_cli(args.update, ok, err, info)
+    if FROZEN:
+        try:
+            import musicdrivesync_update as updater
+
+            updater.cleanup()  # remove what the last update left behind
+        except Exception:
+            pass
 
     terminal = (args.cli or args.sync_all or args.add or args.list_drives or args.check
                 or args.watch or args.every is not None or args.device or args.eject)
     if not terminal and gui_available():
         from musicdrivesync_gui import run_gui
 
-        return run_gui(path=args.path, smoke_test=args.smoke_test)
+        return run_gui(path=args.path, smoke_test=args.smoke_test, setup_tools=args.setup_tools)
     if args.smoke_test is not None:
         err("The app window can't open here (no display or Tk missing).")
         return 1

@@ -1,6 +1,6 @@
 # SpotiBuild
 
-Keep Spotify playlists in sync on USB drives, SD cards and MP3 players, on Windows and Linux.
+Keep Spotify playlists in sync on USB drives, SD cards and MP3 players, on Windows, macOS, Linux and Chromebooks.
 A desktop app (plus an optional command line) that wraps [spotDL](https://github.com/spotDL/spotify-downloader).
 By **TheFarawayDev**.
 
@@ -23,43 +23,49 @@ By **TheFarawayDev**.
   FAT copy order, not by name), shrinks embedded album art to a 300 px baseline JPEG (ID3v2.3),
   keeps FLAC at 16-bit / 44.1 kHz, removes macOS `._` files, warns about non-FAT32 drives, and
   an **Eject** button / `--eject` for safe unplugging.
-- **Setup & tools** screen installs spotDL, FFmpeg and Deno for the user.
+- **Setup & tools** screen installs spotDL, FFmpeg and Deno for the user (**Set up everything**).
+- **Updates itself**: new versions download in the background and install on restart.
 - **Settings**: auto-delete removed songs, quality, file naming, playlist covers (`folder.jpg` and
   one-album-per-playlist art), `.m3u8` playlist files, lyrics, skip explicit, auto-sync on plug-in.
 
 ## Download
 
-Grab the zip for your computer from the [Releases](../../releases) page. Each has a README.
+Grab the installer for your computer from the [Releases](../../releases) page:
 
-| Computer | Download |
-|---|---|
-| Windows 10/11 | `SpotiBuild-Windows-x64.zip` |
-| Mac (M1–M4) / Mac (Intel) | `SpotiBuild-macOS-AppleSilicon.zip` / `SpotiBuild-macOS-Intel.zip` |
-| Chromebook (Intel, AMD or ARM) | `SpotiBuild-Chromebook.zip` |
-| Linux PC / Linux ARM64 | `SpotiBuild-Linux-x64.zip` / `SpotiBuild-Linux-arm64.zip` |
-
-Each zip has an installer and an uninstaller:
-
-| | Install | Uninstall |
+| Computer | Installer | Then |
 |---|---|---|
-| Windows | `Install SpotiBuild.cmd` (per user, Start menu, Settings > Apps entry) | Settings > Apps, or `Uninstall SpotiBuild.cmd` |
-| macOS | `Install SpotiBuild.command` (copies to Applications, clears quarantine) | `Uninstall SpotiBuild.command` |
-| Linux / Chromebook | `bash install.sh` (~/.local, app menu) | `bash uninstall.sh` or `~/.local/share/SpotiBuild/uninstall.sh` |
+| Windows 10/11 | `SpotiBuild-Setup-Windows.exe` | Open it and click **Install** (per user, no admin rights) |
+| Mac (M1–M4) / Mac (Intel) | `SpotiBuild-macOS-AppleSilicon.dmg` / `SpotiBuild-macOS-Intel.dmg` | Drag SpotiBuild into Applications |
+| Chromebook | `SpotiBuild-Linux-x64.deb` (most) / `SpotiBuild-Linux-arm64.deb` (ARM) | Double-click → **Install with Linux** |
+| Ubuntu, Debian, Mint | `SpotiBuild-Linux-x64.deb` | Double-click, or `sudo apt install ./SpotiBuild-Linux-x64.deb` |
+| Fedora, openSUSE | `SpotiBuild-Linux-x64.rpm` | `sudo dnf install ./SpotiBuild-Linux-x64.rpm` |
+| Raspberry Pi (64-bit) | `SpotiBuild-Linux-arm64.deb` | As above |
+
+Every installer is all-in-one: SpotiBuild then sets up spotDL, FFmpeg and Deno (**Set up everything**
+in Setup & tools; the Windows installer starts it for you). To uninstall: Windows → Settings › Apps;
+macOS → drag the app to the Trash; Linux → remove the `spotibuild` package (Chromebook: right-click
+SpotiBuild in the launcher → Uninstall).
+
+**Updates are automatic** (from 1.8.0): SpotiBuild checks GitHub a few times a day, downloads the new
+version in the background, checks its SHA-256 and test-runs it, then offers **Restart** (it also
+installs when you close the app, and never in the middle of a sync). Settings › About has
+**Check now** and a switch to turn it off. Linux packages update into `~/.local/share/SpotiBuild/app`;
+`/usr/bin/spotibuild` starts whichever copy is newer. From a terminal: `--check-update`, `--update`.
 
 Settings from MusicDriveSync (the app's earlier name) are carried over automatically, and drives
 set up with it keep working: the per-drive file is still `.music_drive_sync.json`.
 
-**Chromebooks** run it in the Linux development environment: copy the folder into "Linux files",
-run `bash install.sh` in Terminal (it installs spotDL, FFmpeg and Deno too), and share USB drives
-with Linux from the Files app.
+**Chromebooks**: turn on Linux in Settings › Advanced › Developers, install the `.deb`, and share USB
+drives with Linux from the Files app (right-click the drive → Share with Linux).
 
 ## Make a release
 
-Bump `VERSION` in `playlist_drive_sync.py` (e.g. `"1.3.0"`) and push to `main`. The workflow builds
-Windows, macOS (Apple Silicon + Intel), Linux (x64 + arm64) and the Chromebook package, tests the built
-apps (including clean Debian/Ubuntu/Fedora installs and a simulated Chromebook), and publishes all
-six zips as **SpotiBuild v1.3.0**. Other pushes only run the tests, to save Actions minutes;
-use **Run workflow** to build everything without releasing.
+Bump `VERSION` in `playlist_drive_sync.py` (and add a line to `VERSION_HISTORY`) and push to `main`.
+The workflow builds Windows, macOS (Apple Silicon + Intel) and Linux (x64 + arm64), makes the
+installers, tests them (install, self-update and uninstall on every platform, clean
+Debian/Ubuntu/Fedora installs, simulated Chromebooks, a taskbar-button check on Windows) and
+publishes them with `latest.json`, which installed copies read to update themselves. Other pushes
+only run the tests; use **Run workflow** to build everything without releasing.
 
 ## Run from source
 
@@ -80,15 +86,19 @@ Python 3.10+ with Tk (`sudo apt install python3-tk` on Debian/Ubuntu).
 | `musicdrivesync_widgets.py` | Drawn widgets: rounded buttons, switches, dropdowns, menus, inputs |
 | `musicdrivesync_icon.py`, `assets/` | Icon (generated by `tools/make_icon.py`) |
 | `tests/` | Engine, command-line and window tests using a fake spotDL; screenshot scripts |
-| `packaging/linux/install.sh` | Linux/Chromebook installer (app menu + helper tools) |
-| `packaging/readme/` | The README inside each platform's zip |
-| `.github/workflows/build-release.yml` | Test, build, screenshot, bundle, release |
+| `musicdrivesync_setup.py` | Windows installer / uninstaller window (the Setup .exe is the app itself) |
+| `musicdrivesync_update.py` | Built-in updater: check, download, verify, install on restart |
+| `packaging/linux/` | `.deb` / `.rpm` builder, `/usr/bin/spotibuild` launcher, app-menu entry |
+| `packaging/macos/dmg_settings.py`, `tools/make_dmg_background.py` | The styled macOS disk image |
+| `tools/make_manifest.py` | Writes `latest.json` for the updater |
+| `.github/workflows/build-release.yml` | Test, build, screenshot, package, release |
 
 ## Tests
 
 ```bash
 python tests/test_engine.py
 python tests/integration_test.py            # or: python tests/integration_test.py dist/SpotiBuild
+python tests/update_test.py <app> <installer> <platform key> <updated app>   # built apps only
 xvfb-run -a python tests/gui_test.py        # needs a display
 ```
 

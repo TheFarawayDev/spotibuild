@@ -129,6 +129,85 @@ def round_image(w: int, h: int, r: int, fill: str, bg: str, outline: Optional[st
     return _remember(key, photo) if cache else photo
 
 
+# Drive tiles: (top colour, bottom colour, glyph colour) for each kind of drive.
+DRIVE_STYLES = {
+    "usb": ("#4f8dff", "#2353c9", "#ffffff"),
+    "player": ("#3fc7d9", "#1f73b8", "#ffffff"),
+    "disk": ("#465166", "#2a313e", "#dde4ef"),
+    "network": ("#3f5d7a", "#24364a", "#d6e6f5"),
+    "folder": ("#343b4a", "#252a35", "#a9c2ea"),
+}
+
+
+def drive_tile(kind: str, size: int, bg: str):
+    """A glossy app-icon-style tile with a drive glyph (USB stick, MP3 player, disk,
+    network drive or folder), drawn smooth with Pillow. None without Pillow."""
+    if Image is None or size < 8:
+        return None
+    kind = kind if kind in DRIVE_STYLES else "usb"
+    key = ("drive", kind, size, bg)
+    if key in _cache:
+        return _cache[key]
+    top, bottom, ink = DRIVE_STYLES[kind]
+    s = 4
+    n = size * s
+    u = n / 100.0  # draw in a 100×100 box
+
+    def box(x0, y0, x1, y1):
+        return (x0 * u, y0 * u, x1 * u, y1 * u)
+
+    tile = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    grad = Image.new("RGBA", (1, 2))
+    grad.putpixel((0, 0), _rgb(top) + (255,))
+    grad.putpixel((0, 1), _rgb(bottom) + (255,))
+    grad = grad.resize((n, n), Image.BILINEAR)
+    mask = Image.new("L", (n, n), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, n - 1, n - 1), int(23 * u), fill=255)
+    tile.paste(grad, (0, 0), mask)
+    d = ImageDraw.Draw(tile)
+    # soft light along the top edge, like glass
+    shine = Image.new("L", (n, n), 0)
+    ImageDraw.Draw(shine).rounded_rectangle((0, 0, n - 1, int(n * 0.55)), int(23 * u), fill=34)
+    tile.paste(Image.new("RGBA", (n, n), (255, 255, 255, 255)), (0, 0),
+               ImageChops_multiply(shine, mask))
+    dark = _rgb(bottom) + (255,)
+    glyph = _rgb(ink) + (255,)
+    soft = _rgb(blend(ink, bottom, 0.25)) + (255,)
+    if kind == "usb":
+        d.rounded_rectangle(box(38, 13, 62, 36), int(3 * u), fill=_rgb(blend(ink, top, 0.18)) + (255,))
+        d.rectangle(box(43, 19, 48, 26), fill=dark)
+        d.rectangle(box(52, 19, 57, 26), fill=dark)
+        d.rounded_rectangle(box(30, 32, 70, 87), int(11 * u), fill=glyph)
+        d.rounded_rectangle(box(30, 32, 70, 44), int(4 * u), fill=soft)
+        d.ellipse(box(46, 70, 54, 78), fill=_rgb(top) + (255,))
+    elif kind == "player":
+        d.rounded_rectangle(box(29, 12, 71, 88), int(12 * u), fill=glyph)
+        d.rounded_rectangle(box(35, 19, 65, 46), int(4 * u), fill=dark)
+        d.line((40 * u, 38 * u, 60 * u, 38 * u), fill=_rgb(top) + (255,), width=max(1, int(3 * u)))
+        d.ellipse(box(36, 52, 64, 80), fill=_rgb(blend(ink, bottom, 0.12)) + (255,))
+        d.ellipse(box(44, 60, 56, 72), fill=glyph)
+        d.ellipse(box(48, 64, 52, 68), fill=dark)
+    elif kind in ("disk", "network"):
+        d.rounded_rectangle(box(16, 30, 84, 70), int(10 * u), fill=glyph)
+        d.rounded_rectangle(box(16, 30, 84, 42), int(5 * u), fill=soft)
+        d.ellipse(box(70, 53, 77, 60), fill=(60, 207, 145, 255))
+        for x in (24, 31, 38):
+            d.line((x * u, 52 * u, x * u, 61 * u), fill=dark, width=max(1, int(3 * u)))
+        if kind == "network":
+            d.line((50 * u, 70 * u, 50 * u, 80 * u), fill=glyph, width=max(1, int(4 * u)))
+            d.line((30 * u, 82 * u, 70 * u, 82 * u), fill=glyph, width=max(1, int(4 * u)))
+    else:  # folder
+        d.rounded_rectangle(box(15, 24, 48, 40), int(5 * u), fill=_rgb(blend(ink, bottom, 0.35)) + (255,))
+        d.rounded_rectangle(box(15, 32, 85, 78), int(8 * u), fill=_rgb(blend(ink, bottom, 0.35)) + (255,))
+        d.rounded_rectangle(box(15, 38, 85, 80), int(8 * u), fill=glyph)
+        d.line((40 * u, 60 * u, 60 * u, 60 * u), fill=_rgb(blend(ink, bottom, 0.45)) + (255,),
+               width=max(1, int(4 * u)))
+    base = Image.new("RGBA", (n, n), _rgb(bg) + (255,))
+    base.alpha_composite(tile)
+    photo = ImageTk.PhotoImage(base.convert("RGB").resize((size, size), Image.LANCZOS))
+    return _remember(key, photo)
+
+
 def circle_image(d: int, fill: str, bg: str, ring: Optional[str] = None, ring_w: int = 0,
                  dot: Optional[str] = None, dot_d: int = 0):
     if Image is None or d < 2:

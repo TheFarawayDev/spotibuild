@@ -24,12 +24,13 @@ from tkinter import font as tkfont
 from typing import Callable, Optional
 
 import playlist_drive_sync as core
+import musicdrivesync_update as updater
 import musicdrivesync_widgets as wg
 from musicdrivesync_icon import ICON_28, ICON_64, ICON_160
 from musicdrivesync_widgets import (F, T, Dropdown, InputBox, PillButton, ProgressLine, RadioGroup,
                                     Rounded, StatusLight, Tabs, ThinScrollbar, Toggle, blend, draw_icon,
                                     draw_round, icon_alert, icon_check, icon_chevron, icon_dots,
-                                    icon_cross, icon_dot, icon_down, icon_eject, icon_folder, icon_open,
+                                    icon_cross, icon_dot, icon_down, icon_download, icon_eject, icon_folder, icon_open,
                                     icon_photo, icon_plus, icon_search,
                                     icon_sliders, icon_stop, icon_sync, icon_usb, popup_menu, px)
 
@@ -347,23 +348,57 @@ class WindowChrome:
             c.create_line(x0, y0, x0 + s + 1, y0 + s + 1, fill=fg)
             c.create_line(x0 + s, y0, x0 - 1, y0 + s + 1, fill=fg)
 
-    def install(self) -> None:
+    WS_EX_TOOLWINDOW, WS_EX_APPWINDOW = 0x00000080, 0x00040000
+
+    def install(self, tries: int = 0) -> None:
         """Give the borderless window its taskbar button back (and Windows 11 corners)."""
         try:
-            u = self.user32
-            self.hwnd = u.GetParent(self.root.winfo_id())
-            GWL_STYLE, GWL_EXSTYLE = -16, -20
-            ex = u.GetWindowLongW(self.hwnd, GWL_EXSTYLE)
-            ex = (ex & ~0x00000080) | 0x00040000          # -TOOLWINDOW +APPWINDOW
-            u.SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex)
-            style = u.GetWindowLongW(self.hwnd, GWL_STYLE)
-            u.SetWindowLongW(self.hwnd, GWL_STYLE, style | 0x00020000 | 0x00080000)  # MINIMIZEBOX, SYSMENU
-            _dwm(self.hwnd, 33, 2)                         # DWMWCP_ROUND corners (Windows 11)
-            _dwm(self.hwnd, 34, _colorref(T.border))       # border colour
-            self.root.withdraw()
+            self.root.update_idletasks()
+            hwnd = self.user32.GetParent(self.root.winfo_id())
+            if not hwnd:  # the window frame isn't made yet: try again in a moment
+                if tries < 60:
+                    self.root.after(30, lambda: self.install(tries + 1))
+                return
+            self.hwnd = hwnd
+            self.apply_styles()
+            _dwm(hwnd, 33, 2)                         # DWMWCP_ROUND corners (Windows 11)
+            _dwm(hwnd, 34, _colorref(T.border))       # border colour
+            self.root.withdraw()                      # re-show so the taskbar picks up the change
             self.root.after(10, self.root.deiconify)
+            self.root.bind("<Map>", self._on_map, add="+")
         except Exception as exc:
             self.app.log(f"! Custom title bar unavailable ({exc}); using the standard one.", "faint")
+
+    def apply_styles(self) -> None:
+        u, hwnd = self.user32, self.hwnd
+        GWL_STYLE, GWL_EXSTYLE = -16, -20
+        ex = u.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        u.SetWindowLongW(hwnd, GWL_EXSTYLE, (ex & ~self.WS_EX_TOOLWINDOW) | self.WS_EX_APPWINDOW)
+        style = u.GetWindowLongW(hwnd, GWL_STYLE)
+        u.SetWindowLongW(hwnd, GWL_STYLE, style | 0x00020000 | 0x00080000)  # MINIMIZEBOX, SYSMENU
+        u.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)  # FRAMECHANGED
+
+    def taskbar_ok(self) -> bool:
+        """The window has what Windows needs to give it a taskbar button."""
+        if not self.hwnd:
+            return False
+        ex = self.user32.GetWindowLongW(self.hwnd, -20)
+        return bool(ex & self.WS_EX_APPWINDOW) and not (ex & self.WS_EX_TOOLWINDOW) \
+            and bool(self.user32.IsWindowVisible(self.hwnd))
+
+    def ensure_taskbar(self) -> None:
+        """Tk can reset the styles (e.g. while the window fades in): put them back."""
+        if not self.hwnd:
+            return
+        ex = self.user32.GetWindowLongW(self.hwnd, -20)
+        if (ex & self.WS_EX_TOOLWINDOW) or not (ex & self.WS_EX_APPWINDOW):
+            self.apply_styles()
+            self.user32.ShowWindow(self.hwnd, 0)  # SW_HIDE
+            self.user32.ShowWindow(self.hwnd, 5)  # SW_SHOW
+
+    def _on_map(self, e) -> None:
+        if e.widget is self.root:
+            self.root.after(20, self.ensure_taskbar)
 
     def make_grips(self) -> None:
         e = px(self.EDGE)
@@ -1016,6 +1051,8 @@ class Splash:
             self.app.root.attributes("-alpha", min(1.0, step / 12))
             if step < 12:
                 self.app.root.after(18, lambda: self._fade_in(step + 1))
+            elif self.app.chrome:
+                self.app.chrome.ensure_taskbar()
         except tk.TclError:
             pass
 
@@ -1037,6 +1074,10 @@ class DriveItem(Rounded):
     def __init__(self, parent, app: "App", path: Path, name: str, sub: str, kind: str, set_up: bool):
         super().__init__(parent, fill=T.bg, radius=px(6), padx=px(8), pady=px(7), cursor="hand2")
         self.app, self.path, self.kind, self.selected = app, path, kind, False
+        self.device = ""
+        if set_up:  # what the drive is set up for decides its picture (MP3 player, USB stick…)
+            data = core.read_json(path / core.CONFIG_NAME)
+            self.device = str(data.get("device", "")) if isinstance(data, dict) else ""
         self.art = tk.Canvas(self, width=px(46), height=px(46), bg=T.bg, highlightthickness=0, bd=0)
         self.art.grid(row=0, column=0, rowspan=2, padx=(0, px(12)))
         self.name = label(self, App.fit(name, F["bold"], px(168)), font=F["bold"])
@@ -1056,10 +1097,22 @@ class DriveItem(Rounded):
             w.bind("<Enter>", lambda e: self.hover(True))
             w.bind("<Leave>", lambda e: self.hover(False))
 
+    def art_kind(self) -> str:
+        if self.device in ("mp3player", "car"):  # a player plugged in as a folder is still a player
+            return "player"
+        if self.kind in ("folder", "shared folder"):
+            return "folder"
+        return {"fixed": "disk", "network": "network"}.get(self.kind, "usb")
+
     def paint_art(self) -> None:
         c, s = self.art, px(46)
         c.delete("all")
-        bg = self.fill
+        c.configure(bg=self.fill)
+        img = wg.drive_tile(self.art_kind(), s, self.fill)
+        if img is not None:
+            c.create_image(0, 0, image=img, anchor="nw")
+            return
+        bg = self.fill  # no Pillow: plain shapes
         if self.kind in ("folder", "shared folder"):
             tile, color = "#2b3140", "#9fb3d1"
         elif self.kind in ("fixed", "network"):
@@ -1091,7 +1144,8 @@ class DriveItem(Rounded):
 class Toast:
     """A notice at the bottom of the window that disappears after a few seconds."""
 
-    def __init__(self, app: "App", title: str, body: str = "", color: str = TOAST_INFO, seconds: float = 5):
+    def __init__(self, app: "App", title: str, body: str = "", color: str = TOAST_INFO, seconds: float = 5,
+                 action: Optional[tuple[str, Callable[[], None]]] = None):
         behind = T.bg  # what the toast floats over
         self.frame = Rounded(app.main, fill=color, radius=px(8), outer=behind, padx=px(14), pady=px(10))
         mark = tk.Canvas(self.frame, width=px(22), height=px(22), bg=color, highlightthickness=0, bd=0)
@@ -1102,6 +1156,10 @@ class Toast:
         label(texts, title, font=F["bold"], fg="#ffffff").pack(anchor="w")
         if body:
             label(texts, body, font=F["small"], fg="#f2f2f2", wraplength=px(360)).pack(anchor="w")
+        if action:
+            text, fn = action
+            PillButton(self.frame, text, lambda: (self.close(), fn()), kind="secondary", size="sm",
+                       bg=color).pack(side="left", padx=(px(16), 0))
         self.frame.place(relx=0.5, rely=1.0, y=-px(20), anchor="s")
         for w in [self.frame, mark, texts] + list(texts.winfo_children()):
             w.bind("<Button-1>", lambda e: self.close())
@@ -1112,6 +1170,188 @@ class Toast:
             self.frame.destroy()
         except tk.TclError:
             pass
+
+
+class Updates:
+    """Looks for a newer SpotiBuild in the background, downloads and tests it quietly,
+    then offers a restart. Nothing installs in the middle of a sync, and an update
+    that's ready also installs when SpotiBuild closes."""
+
+    def __init__(self, app: "App"):
+        self.app = app
+        self.state, self.message, self.percent = "idle", "", 0
+        self.info: Optional[dict] = None
+        self.listeners: list[Callable[[], None]] = []
+        self.restart_when_idle = False
+        try:
+            self.supported, self.why = updater.can_update()
+            self.info = updater.pending() if self.supported else None
+        except Exception as exc:
+            self.supported, self.why = False, str(exc)
+        if app.smoke_test and os.environ.get("MDS_DEMO_UPDATE"):  # screenshots only
+            self.info = {"version": os.environ["MDS_DEMO_UPDATE"], "name": "Preview", "notes": ""}
+        if self.info:
+            self.state = "ready"
+        elif not self.supported:
+            self.state, self.message = "unavailable", self.why
+
+    def on_change(self, fn: Callable[[], None]) -> None:
+        self.listeners.append(fn)
+
+    def _notify(self) -> None:
+        for fn in list(self.listeners):
+            try:
+                fn()
+            except tk.TclError:  # its window has closed
+                self.listeners.remove(fn)
+
+    def start(self) -> None:
+        if self.app.smoke_test and not os.environ.get(updater.ENV_FEED):
+            return  # automated runs never go online
+        if self.info:
+            self.app.root.after(4500, self.announce)
+        self.app.root.after(6000, self.tick)
+
+    def due(self) -> bool:
+        last = core.parse_time(self.app.settings.update_checked)
+        return not last or abs((datetime.now() - last).total_seconds()) >= updater.CHECK_EVERY
+
+    def tick(self) -> None:
+        if (self.app.settings.auto_update and self.supported and self.due()
+                and self.state not in ("checking", "downloading", "ready")):
+            self.check(quiet=True)
+        try:
+            self.app.root.after(15 * 60 * 1000, self.tick)
+        except tk.TclError:
+            pass
+
+    def check(self, quiet: bool = False) -> None:
+        if self.state in ("checking", "downloading"):
+            return
+        self.state, self.message = "checking", ""
+        self._notify()
+        supported = self.supported
+
+        def progress(got: int, total: int) -> None:
+            pct = int(got * 100 / total) if total else 0
+            if pct != self.percent or self.state != "downloading":
+                self.app.post(lambda: self._downloading(pct))
+
+        def work():
+            try:
+                if not supported:  # can't install here, but still say whether there's something new
+                    return ("newer", updater.check())
+                return ("staged", updater.fetch_and_stage(progress))
+            except updater.UpdateError as exc:
+                return ("error", str(exc))
+            except Exception as exc:
+                return ("error", f"Update failed: {exc}")
+
+        self.app.run_bg(work, lambda result: self._checked(result, quiet))
+
+    def _downloading(self, pct: int) -> None:
+        self.state, self.percent = "downloading", pct
+        self._notify()
+
+    def _checked(self, result, quiet: bool) -> None:
+        kind, value = result
+        s = self.app.settings
+        s.update_checked = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+        s.save()
+        if kind == "error":
+            self.state, self.message = "error", value
+            self.app.log(f"! Update check: {value}", "faint")
+            if not quiet:
+                Toast(self.app, "Couldn't check for updates", value, TOAST_WARN)
+        elif value is None:
+            self.state, self.message = ("current" if self.supported else "unavailable"), self.why
+            if not quiet:
+                Toast(self.app, "You're up to date", f"SpotiBuild {core.VERSION} is the newest version.", seconds=4)
+        elif kind == "newer":
+            self.state, self.message = "newer", f"SpotiBuild {value.version} is out"
+            if not quiet:
+                Toast(self.app, self.message, self.why, action=("Download", lambda: webbrowser.open(
+                    core.RELEASES_URL + "/latest")), seconds=10)
+        else:
+            self.info, self.state = value, "ready"
+            self.app.log(f"{updater.describe(value)} downloaded. Restart SpotiBuild to use it.", "ok")
+            self.announce()
+            if self.app.smoke_test and os.environ.get("MDS_DEMO_RESTART"):  # automated test of the restart
+                self.app.root.after(1500, self.restart)
+        self._notify()
+
+    def announce(self) -> None:
+        if not self.info:
+            return
+        notes = self.info.get("notes") or ""
+        Toast(self.app, f"Update ready: {updater.describe(self.info)}",
+              (notes + ". " if notes else "") + "Restart to use it, or it installs when you close SpotiBuild.",
+              action=("Restart", self.restart), seconds=14)
+
+    def restart(self) -> None:
+        if not self.info:
+            return
+        if self.app.busy:
+            self.restart_when_idle = True
+            Toast(self.app, "Restarting after this sync", "SpotiBuild updates itself as soon as it's done.")
+            return
+        self.restart_when_idle = False
+        try:
+            target = updater.install(self.info)
+        except Exception as exc:
+            self._failed(exc)
+            return
+        try:
+            updater.relaunch(target)
+        finally:
+            self.app.root.destroy()
+
+    def install_on_quit(self) -> None:
+        if self.info and self.state == "ready":
+            try:
+                updater.install(self.info)
+            except Exception:
+                pass  # tried again (or downloaded again) next time
+
+    def _failed(self, exc: Exception) -> None:
+        self.info, self.state, self.message = None, "error", f"Couldn't install the update: {exc}"
+        self.app.log(f"✖ {self.message}", "err")
+        Toast(self.app, "Couldn't install the update", str(exc), TOAST_WARN)
+        self._notify()
+
+
+class UpdateCard(Rounded):
+    """Sidebar card that appears when an update is downloaded and ready."""
+
+    def __init__(self, parent, app: "App"):
+        fill = T.accent_soft
+        super().__init__(parent, fill=fill, radius=px(8), padx=px(10), pady=px(9), cursor="hand2")
+        self.app = app
+        art = tk.Canvas(self, width=px(26), height=px(26), bg=fill, highlightthickness=0, bd=0)
+        art.pack(side="left", padx=(0, px(8)))
+        wg.draw_circle(art, px(13), px(13), px(26), T.accent, fill)
+        draw_icon(art, icon_download, px(13), px(13), px(13), "#ffffff", T.accent)
+        words = tk.Frame(self, bg=fill)
+        words.pack(side="left", fill="x", expand=True)
+        label(words, "Update ready", font=F["small_bold"], bg=fill).pack(anchor="w")
+        self.sub = label(words, "", fg=T.muted, font=F["small"], bg=fill)
+        self.sub.pack(anchor="w")
+        self.btn = PillButton(self, "Restart", app.updates.restart, kind="primary", size="sm", bg=fill)
+        self.btn.pack(side="right")
+        for w in (self, art, words) + tuple(words.winfo_children()):
+            w.bind("<Button-1>", lambda e: app.updates.restart())
+        Tooltip(self, "A new version of SpotiBuild is downloaded and tested. Restart to start using it; "
+                      "it also installs when you close the app.")
+
+    def refresh(self) -> None:
+        u = self.app.updates
+        if u.state == "ready" and u.info:
+            self.sub.configure(text=f"Version {u.info.get('version')}"
+                                    + (" · after this sync" if u.restart_when_idle else ""))
+            if not self.winfo_ismapped():
+                self.pack(fill="x", pady=(0, px(6)), before=self.app.tools_card)
+        elif self.winfo_ismapped():
+            self.pack_forget()
 
 
 # --------------------------------------------------------------------------
@@ -1573,6 +1813,28 @@ class SettingsDialog(Dialog):
         label(texts, "Spotify playlists, synced to your drives and MP3 players.", fg=T.faint,
               font=F["small"]).pack(anchor="w", pady=(px(4), 0))
 
+        # Updates: status, Check now / Restart, and the automatic-download switch
+        card = Rounded(page, fill=T.surface, radius=px(10), padx=px(14), pady=px(12), outer=D_BG)
+        card.pack(fill="x", pady=(px(18), 0))
+        top = tk.Frame(card, bg=T.surface)
+        top.pack(fill="x")
+        self.upd_light = StatusLight(top, T.surface, size=10)
+        self.upd_light.pack(side="left", padx=(0, px(10)))
+        words = tk.Frame(top, bg=T.surface)
+        words.pack(side="left", fill="x", expand=True)
+        self.upd_title = label(words, "", font=F["bold"], bg=T.surface)
+        self.upd_title.pack(anchor="w")
+        self.upd_sub = label(words, "", fg=T.muted, font=F["small"], bg=T.surface, wraplength=px(300))
+        self.upd_sub.pack(anchor="w")
+        self.upd_btn = PillButton(top, "Check now", self.update_action, kind="secondary", size="sm", bg=T.surface)
+        self.upd_btn.pack(side="right")
+        self.auto_update = tk.BooleanVar(value=app.settings.auto_update)
+        Toggle(card, "Download updates automatically", self.auto_update, bg=T.surface,
+               sub="New versions download in the background and install when SpotiBuild restarts."
+               ).pack(anchor="w", pady=(px(12), 0))
+        app.updates.on_change(self.show_update_state)
+        self.show_update_state()
+
         maker = Rounded(page, fill=T.surface, radius=px(10), padx=px(14), pady=px(12), outer=D_BG)
         maker.pack(fill="x", pady=(px(18), 0))
         pic = tk.Label(maker, bg=T.surface, image=app.avatar.photo(px(44), ring=T.accent) or "")
@@ -1588,7 +1850,7 @@ class SettingsDialog(Dialog):
 
         links = tk.Frame(page, bg=D_BG)
         links.pack(fill="x", pady=(px(14), 0))
-        PillButton(links, "Releases & updates", lambda: webbrowser.open(core.RELEASES_URL), kind="outline",
+        PillButton(links, "All releases", lambda: webbrowser.open(core.RELEASES_URL), kind="outline",
                    size="sm", bg=D_BG).pack(side="left")
         self.credits_btn = PillButton(links, "Credits", self.toggle_credits, kind="chip", size="sm", bg=D_BG,
                                       icon=icon_chevron)
@@ -1622,6 +1884,42 @@ class SettingsDialog(Dialog):
         label(self.credits, "Design, code and logo by TheFarawayDev. Please only download music you have the "
                             "right to use.", fg=T.faint, font=F["small"], wraplength=px(480)).pack(
             fill="x", pady=(px(8), 0))
+
+    def show_update_state(self) -> None:
+        if not self.winfo_exists():
+            return
+        u = self.app.updates
+        checked = core.parse_time(self.app.settings.update_checked)
+        when = f"Last checked {core.human_ago(checked)}" if checked else "Not checked yet"
+        title, sub, color, pulse, button = {
+            "checking": ("Checking for updates…", "Looking at the newest release on GitHub", T.info, True, None),
+            "downloading": (f"Downloading the update… {u.percent}%", "You can keep using SpotiBuild",
+                            T.info, True, None),
+            "ready": (f"{updater.describe(u.info or {})} is ready", "Restart SpotiBuild to start using it. "
+                      "It also installs when you close the app.", T.ok, False, "Restart now"),
+            "error": ("Couldn't check for updates", u.message, T.warn, False, "Try again"),
+            "unavailable": ("Automatic updates are off for this copy", u.message, T.muted, False, "Check now"),
+            "newer": (u.message, "Get it from the Releases page.", T.ok, False, "Download"),
+        }.get(u.state, ("SpotiBuild is up to date", when, T.ok, False, "Check now"))
+        self.upd_title.configure(text=title)
+        self.upd_sub.configure(text=sub)
+        self.upd_light.set(color, pulse=pulse)
+        if button:
+            self.upd_btn.configure(text=button, kind="primary" if u.state in ("ready", "newer") else "secondary")
+            self.upd_btn.state(["!disabled"])
+        else:
+            self.upd_btn.configure(text="Working…", kind="secondary")
+            self.upd_btn.state(["disabled"])
+
+    def update_action(self) -> None:
+        u = self.app.updates
+        if u.state == "ready":
+            self.destroy()
+            u.restart()
+        elif u.state == "newer":
+            webbrowser.open(core.RELEASES_URL + "/latest")
+        else:
+            u.check(quiet=False)
 
     def toggle_credits(self) -> None:
         self._toggle(self.credits, self.credits_btn, (self.history, self.history_btn))
@@ -1712,6 +2010,7 @@ class SettingsDialog(Dialog):
         s.auto_sync, s.threads = self.auto_sync.get(), int(self.threads.get() or 8)
         s.system_title_bar = not self.title_bar.get()
         s.splash = self.splash.get()
+        s.auto_update = self.auto_update.get()
         s.lookup = next((k for k, v in self.lookup_names.items() if v == self.lookup.get()), "auto")
         s.save()
         self.result = True
@@ -1721,7 +2020,8 @@ class SettingsDialog(Dialog):
 class ToolsDialog(Dialog):
     """Shows spotDL / FFmpeg / Deno status and installs what's missing."""
 
-    def __init__(self, app):
+    def __init__(self, app, auto: bool = False):
+        self.auto, self.tried, self.todo = auto, set(), []
         super().__init__(app, "Setup & tools", heading="Setup & tools",
                          subtitle="SpotiBuild uses these free tools to find songs and save them "
                                   "as audio files.", width=520)
@@ -1750,6 +2050,8 @@ class ToolsDialog(Dialog):
         self.log.pack(fill="both", expand=True)
         self.add_button("Done", self.cancel, "primary")
         self.recheck = self.add_button("Re-check", self.refresh)
+        self.all_btn = self.add_button("Set up everything", self.setup_all, "primary")
+        self.all_btn.pack_forget()
         self.busy = False
         self.refresh()
 
@@ -1816,6 +2118,17 @@ class ToolsDialog(Dialog):
         else:
             set_row("ffmpeg", False, "Install spotDL first, then download FFmpeg here.", "Download")
 
+        # What "Set up everything" would do, in order.
+        self.todo = []
+        if not spotdl_cmd and install:
+            self.todo.append(("spotdl", install, "Installing spotDL"))
+        elif not spotdl_cmd and py_install:
+            self.todo.append(("python", [py_install], "Installing Python"))
+        if spotdl_cmd and not ffmpeg:
+            self.todo.append(("ffmpeg", [spotdl_cmd + ["--download-ffmpeg"]], "Downloading FFmpeg"))
+        if spotdl_cmd and not status["deno"]:
+            self.todo.append(("deno", [spotdl_cmd + ["--download-deno"]], "Downloading Deno"))
+
         deno = status["deno"]
         if deno:
             set_row("deno", True, "Ready")
@@ -1825,9 +2138,30 @@ class ToolsDialog(Dialog):
         else:
             set_row("deno", False, "Recommended. Available after spotDL is installed.", "Download", optional=True)
 
+        waiting = [t for t in self.todo if t[0] not in self.tried]
+        if waiting and not self.busy:
+            self.all_btn.pack(side="right", padx=(px(8), 0))
+        else:
+            self.all_btn.pack_forget()
+        if self.auto and not self.busy:
+            if waiting:
+                key, steps, title = waiting[0]
+                self.tried.add(key)
+                self.run(steps, title)
+            else:
+                self.auto = False
+                if spotdl_cmd and ffmpeg:
+                    self.write("✔ Everything is set up. You're ready to sync.")
+
+    def setup_all(self):
+        self.auto = True
+        self.tried.clear()
+        self.refresh()
+
     def run(self, steps: Optional[list[list[str]]], title: str):
         if not steps or self.busy:
             return
+        self.all_btn.pack_forget()
         self.busy = True
         self.recheck.state(["disabled"])
         for key in self.widgets:
@@ -2154,9 +2488,11 @@ class GuiUI:
 class App:
     BANNER_H = 216
 
-    def __init__(self, root: tk.Tk, path: Optional[str] = None, smoke_test: Optional[float] = None):
+    def __init__(self, root: tk.Tk, path: Optional[str] = None, smoke_test: Optional[float] = None,
+                 setup_tools: bool = False):
         self.root = root
         self.smoke_test = smoke_test
+        self.setup_tools = setup_tools  # just installed: set up spotDL, FFmpeg and Deno straight away
         self.errors: list[str] = []
         root.report_callback_exception = self.on_tk_error
         self.st = Style(root)
@@ -2213,6 +2549,7 @@ class App:
         self.auto_hold_until = datetime.min
         self.hover_row = ""
         self.banner_color = "#1f3f7a"
+        self.updates = Updates(self)
 
         self.build()
         if not self.chrome:
@@ -2226,6 +2563,13 @@ class App:
             self.splash = Splash(self)
         if smoke_test:
             root.after(int(smoke_test * 1000), self.root.destroy)
+            if self.chrome:  # automated check: the window must have a taskbar button
+                root.after(max(500, int(smoke_test * 1000) - 1500), self.check_taskbar)
+
+    def check_taskbar(self) -> None:
+        if self.chrome and not self.chrome.taskbar_ok():
+            self.errors.append("The window has no taskbar button")
+            sys.stderr.write("✖ The window has no taskbar button\n")
 
     # ---------- plumbing ----------
 
@@ -2309,8 +2653,11 @@ class App:
 
         bottom = tk.Frame(side, bg=T.bg, padx=px(10), pady=px(10))
         bottom.pack(side="bottom", fill="x")
+        self.update_card = UpdateCard(bottom, self)
         self.tools_card = ToolsCard(bottom, self.open_tools)
         self.tools_card.pack(fill="x")
+        self.updates.on_change(self.update_card.refresh)
+        self.update_card.refresh()
         Tooltip(self.tools_card, "spotDL finds and downloads songs, FFmpeg converts them, Deno gets past "
                                  "YouTube's checks.  Green: ready · Red: missing · Orange: recommended.  "
                                  "Click for Setup & tools.")
@@ -2504,10 +2851,15 @@ class App:
             c.create_image(ax, ay, image=photo, anchor="nw")
             self._banner_art = photo
         else:
-            draw_round(c, ax, ay, art_size, art_size, px(6), blend(top, "#000000", 0.35),
-                       blend(top, T.bg, (ay / h) ** 0.9))
-            draw_icon(c, icon_usb, ax + art_size / 2, ay + art_size / 2, art_size * 0.42, T.accent,
-                      blend(top, "#000000", 0.35), accent=T.accent)
+            behind = blend(top, T.bg, (ay / h) ** 0.9)
+            kind = "player" if (cfg and cfg.device in ("mp3player", "car")) else "usb"
+            tile = wg.drive_tile(kind, art_size, behind)
+            if tile is not None:
+                c.create_image(ax, ay, image=tile, anchor="nw")
+            else:
+                draw_round(c, ax, ay, art_size, art_size, px(6), blend(top, "#000000", 0.35), behind)
+                draw_icon(c, icon_usb, ax + art_size / 2, ay + art_size / 2, art_size * 0.42, T.accent,
+                          blend(top, "#000000", 0.35), accent=T.accent)
         tx = ax + art_size + px(22)
         max_w = w - tx - px(24)
         if not cfg:
@@ -2679,6 +3031,7 @@ class App:
         self.scan_drives(first=True)
         self.root.after(4000, self.auto_rescan)
         self.root.after(1000, self.tick)
+        self.updates.start()
         if self.smoke_test and os.environ.get("MDS_DEMO_DIALOG"):
             self.root.after(1500, self.demo_dialog)
 
@@ -2760,14 +3113,17 @@ class App:
             if not status["deno"]:
                 self.log("! Deno isn't installed. YouTube often blocks downloads without it; "
                          "open Setup & tools → Deno → Download.", "warn")
+                if self.setup_tools:
+                    self.root.after(300, lambda: self.open_tools(auto=True))
         else:
             missing = [n for n, k in (("spotDL", "spotdl"), ("FFmpeg", "ffmpeg")) if not status[k]]
             self.log(f"! Missing: {', '.join(missing)}. Open Setup & tools to install.", "warn")
             if not self.smoke_test or os.environ.get("MDS_SHOW_SETUP"):
+                opener = lambda: self.open_tools(auto=self.setup_tools)  # noqa: E731
                 if self.splash and not self.splash.done:
-                    self.splash.on_done.append(self.open_tools)
+                    self.splash.on_done.append(opener)
                 else:
-                    self.root.after(300, self.open_tools)
+                    self.root.after(300, opener)
         self.refresh_idle_status()
 
     # ---------- drives ----------
@@ -3450,6 +3806,8 @@ class App:
         self.right_count.configure(text="")
         self.pct.configure(text="")
         self.root.title(core.APP_NAME)
+        if self.updates.restart_when_idle:
+            self.root.after(2500, self.updates.restart)
         try:
             self.root.bell()
         except tk.TclError:
@@ -3462,10 +3820,10 @@ class App:
 
     # ---------- dialogs ----------
 
-    def open_tools(self) -> None:
+    def open_tools(self, auto: bool = False) -> None:
         if any(isinstance(w, ToolsDialog) for w in self.root.winfo_children()):
             return
-        ToolsDialog(self).show()
+        ToolsDialog(self, auto=auto).show()
         self.check_tools(lambda s: self.refresh_idle_status())
 
     def open_settings(self, tab: str = "drive") -> None:
@@ -3484,6 +3842,8 @@ class App:
                 return
             if self.sync_ui:
                 self.sync_ui.cancel()
+        if not self.smoke_test:
+            self.updates.install_on_quit()
         self.root.destroy()
 
 
@@ -3576,10 +3936,10 @@ def _chevron_right(c, cx, cy, s, color):
                   fill=color, width=w, capstyle="round", joinstyle="round")
 
 
-def run_gui(path: Optional[str] = None, smoke_test: Optional[float] = None) -> int:
+def run_gui(path: Optional[str] = None, smoke_test: Optional[float] = None, setup_tools: bool = False) -> int:
     enable_dpi_awareness()
     root = tk.Tk(className="SpotiBuild")
-    app = App(root, path=path, smoke_test=smoke_test)
+    app = App(root, path=path, smoke_test=smoke_test, setup_tools=setup_tools)
     root.mainloop()
     if app.sync_ui:
         app.sync_ui.cancel()
