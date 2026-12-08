@@ -22,6 +22,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Also publish (or refresh) the GitHub Release for the current VERSION"
+        type: boolean
+        default: false
 
 permissions:
   contents: write   # needed to create tags and GitHub Releases
@@ -53,6 +58,9 @@ jobs:
             else
               release=true
             fi
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "${{ inputs.publish }}" == true ]]; then
+            release=true   # refreshes the release's files if it already exists
           fi
           [[ "$release" == true || "$GITHUB_EVENT_NAME" == workflow_dispatch ]] && build=true
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -300,11 +308,19 @@ jobs:
         with:
           pattern: bin-linux-*
           path: artifacts
+      # Zips uploaded with archive:false are fetched one by one, by file name.
       - uses: actions/download-artifact@v8
         with:
-          pattern: MusicDriveSync-*.zip
+          name: MusicDriveSync-Windows-x64.zip
           path: out
-          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: MusicDriveSync-macOS-AppleSilicon.zip
+          path: out
+      - uses: actions/download-artifact@v8
+        with:
+          name: MusicDriveSync-macOS-Intel.zip
+          path: out
       - name: Make Linux and Chromebook zips
         run: |
           set -euo pipefail
@@ -324,6 +340,7 @@ jobs:
           chmod +x "$d"/bin/*/MusicDriveSync "$d/install.sh"
           (cd chromebook && zip -r -9 ../out/MusicDriveSync-Chromebook.zip MusicDriveSync)
           ls -la out
+          test "$(ls out/*.zip | wc -l)" -eq 6 || { echo "::error::Expected 6 zips"; exit 1; }
       - name: Upload zips
         uses: actions/upload-artifact@v7
         with:
@@ -338,6 +355,7 @@ jobs:
           name: MusicDriveSync ${{ needs.plan.outputs.tag }}
           files: out/*.zip
           fail_on_unmatched_files: true
+          overwrite_files: true
           make_latest: true
           generate_release_notes: true
           body: |
