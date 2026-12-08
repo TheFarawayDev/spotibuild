@@ -23,28 +23,33 @@ except Exception:  # pragma: no cover
 # --------------------------------------------------------------------------
 
 class T:
-    root = "#000000"       # window background (gaps between panels)
-    bg = "#121212"         # panels
-    sidebar = "#121212"
-    surface = "#181818"    # cards
-    surface2 = "#1f1f1f"   # hover
-    raised = "#2a2a2a"     # inputs, secondary buttons
-    raised_hover = "#333333"
-    border = "#2a2a2a"
-    text = "#ffffff"
-    muted = "#b3b3b3"
-    faint = "#727272"
-    accent = "#1ed760"
-    accent_hover = "#3be477"
-    accent_text = "#000000"
-    select = "#2a2a2a"
-    hover = "#1f1f1f"
-    danger = "#f3727f"
-    danger_hover = "#ff8b96"
-    warn = "#ffa42b"
-    info = "#4cb3ff"
-    menu = "#282828"
-    menu_hover = "#3e3e3e"
+    """Colours: blue accents on cool greys."""
+    root = "#0d0f13"       # window background (gaps between panels, bottom bar)
+    bg = "#14171d"         # panels
+    sidebar = "#14171d"
+    surface = "#1a1e25"    # cards
+    surface2 = "#20252e"   # hover
+    raised = "#272c36"     # inputs, secondary buttons
+    raised_hover = "#303642"
+    border = "#2b313c"
+    line = "#2a2f39"       # hairlines and dividers
+    text = "#eef1f6"
+    muted = "#a1a9b8"
+    faint = "#687184"
+    accent = "#4d8dff"     # blue
+    accent_hover = "#6ea3ff"
+    accent_text = "#ffffff"
+    accent_soft = "#1d2c4a"  # blue-tinted backgrounds (selected rows, tiles)
+    ok = "#3ccf91"         # status lights: ready / done
+    select = "#232c3b"
+    hover = "#1e232b"
+    danger = "#f26d78"
+    danger_hover = "#ff8a93"
+    warn = "#f5a524"
+    info = "#5ab8ff"
+    menu = "#20252e"
+    menu_hover = "#2d3440"
+    track = "#3a404c"      # empty part of switches / progress bars
 
 
 F: dict[str, tkfont.Font] = {}
@@ -275,8 +280,8 @@ def icon_usb(c, cx, cy, s, color, accent=None):
     """Filled USB stick for drive tiles."""
     accent = accent or color
     c.create_rectangle(cx - s * 0.22, cy - s * 0.5, cx + s * 0.22, cy - s * 0.18, fill="#9a9a9a", outline="")
-    c.create_rectangle(cx - s * 0.12, cy - s * 0.42, cx - s * 0.04, cy - s * 0.3, fill="#121212", outline="")
-    c.create_rectangle(cx + s * 0.04, cy - s * 0.42, cx + s * 0.12, cy - s * 0.3, fill="#121212", outline="")
+    c.create_rectangle(cx - s * 0.12, cy - s * 0.42, cx - s * 0.04, cy - s * 0.3, fill=T.bg, outline="")
+    c.create_rectangle(cx + s * 0.04, cy - s * 0.42, cx + s * 0.12, cy - s * 0.3, fill=T.bg, outline="")
     c.create_rectangle(cx - s * 0.32, cy - s * 0.2, cx + s * 0.32, cy + s * 0.5, fill=accent, outline="")
 
 
@@ -501,7 +506,7 @@ class ThinScrollbar(tk.Canvas):
         w = self.winfo_width()
         y0, y1 = self._thumb()
         tw = px(8) if (self.hover or self.drag) else px(6)
-        color = "#a7a7a7" if self.drag else "#7c7c7c" if self.hover else "#4d4d4d"
+        color = "#9aa3b2" if self.drag else "#737c8c" if self.hover else "#454c59"
         x0 = (w - tw) // 2
         self._img = round_image(tw, max(2, y1 - y0 - px(2)), tw // 2, color, self.bgc, cache=False)
         if self._img is not None:
@@ -614,11 +619,11 @@ STYLES = {
     "outline": dict(fill=None, hover=None, fg=T.text, outline=T.faint, outline_hover=T.text, font="bold"),
     "ghost": dict(fill=None, hover=T.raised, fg=T.muted, fg_hover=T.text, font="bold"),
     "nav": dict(fill=None, hover=T.surface2, fg=T.muted, fg_hover=T.text, font="bold", radius=6, align="w"),
-    "danger": dict(fill=T.danger, hover=T.danger_hover, fg="#000000", font="bold"),
+    "danger": dict(fill=T.danger, hover=T.danger_hover, fg="#14171d", font="bold"),
     "chip": dict(fill=T.raised, hover=T.raised_hover, fg=T.text, font="small_bold"),
-    "chip_on": dict(fill=T.text, hover="#e6e6e6", fg="#000000", font="small_bold"),
+    "chip_on": dict(fill=T.accent, hover=T.accent_hover, fg=T.accent_text, font="small_bold"),
     "icon": dict(fill=None, hover=T.raised, fg=T.muted, fg_hover=T.text, circle=True),
-    "play": dict(fill=T.accent, hover=T.accent_hover, fg="#000000", circle=True),
+    "play": dict(fill=T.accent, hover=T.accent_hover, fg=T.accent_text, circle=True),
 }
 SIZES = {"sm": 30, "md": 36, "lg": 44, "xl": 56}
 
@@ -813,7 +818,7 @@ class Toggle(tk.Frame):
         except tk.TclError:
             return
         on = bool(self.var.get())
-        track = T.accent if on else "#535353"
+        track = T.accent if on else T.track
         knob = "#ffffff"
         if self._disabled:
             track, knob = blend(track, bg, 0.55), blend(knob, bg, 0.5)
@@ -868,7 +873,7 @@ class RadioGroup(tk.Frame):
         for value, c in self.rows:
             c.delete("all")
             if self.var.get() == value:
-                draw_circle(c, d / 2, d / 2, d, T.accent, bg, dot="#000000", dot_d=px(7))
+                draw_circle(c, d / 2, d / 2, d, T.accent, bg, dot="#ffffff", dot_d=px(7))
             else:
                 draw_circle(c, d / 2, d / 2, d, bg, bg, ring=T.faint, ring_w=max(1, px(2)))
 
@@ -885,7 +890,7 @@ def popup_menu(anchor: tk.Misc, items: Sequence, x: Optional[int] = None, y: Opt
     top = tk.Toplevel(root)
     top.withdraw()
     top.overrideredirect(True)
-    top.configure(bg=T.menu, highlightthickness=1, highlightbackground="#3a3a3a")
+    top.configure(bg=T.menu, highlightthickness=1, highlightbackground=T.border)
     body = tk.Frame(top, bg=T.menu, padx=px(4), pady=px(4))
     body.pack(fill="both", expand=True)
     closed = {"done": False}
@@ -909,7 +914,7 @@ def popup_menu(anchor: tk.Misc, items: Sequence, x: Optional[int] = None, y: Opt
 
     for item in items:
         if item == "-":
-            tk.Frame(body, bg="#3a3a3a", height=1).pack(fill="x", pady=px(4), padx=px(8))
+            tk.Frame(body, bg=T.border, height=1).pack(fill="x", pady=px(4), padx=px(8))
             continue
         enabled = item.get("enabled", True)
         row = tk.Frame(body, bg=T.menu, cursor="hand2" if enabled else "")
@@ -1048,7 +1053,7 @@ class InputBox(Rounded):
             self._paint_icon()
         self.entry = tk.Entry(self, textvariable=self.var, show=show, bg=fill, fg=T.text, relief="flat",
                               insertbackground=T.text, highlightthickness=0, bd=0, font=F.get("body"),
-                              width=width, selectbackground="#3e6e4e", selectforeground=T.text)
+                              width=width, selectbackground="#2f4f86", selectforeground=T.text)
         self.entry.pack(side="left", fill="x", expand=True, padx=(px(8) if icon else edge, edge), pady=px(8))
         if placeholder:
             self.entry.bind("<FocusIn>", lambda e: self._ph(False), add="+")
@@ -1158,9 +1163,9 @@ class ProgressLine(tk.Canvas):
         w = self.winfo_width()
         if w < 4:
             return
-        self._line(0, w, "#4d4d4d")
+        self._line(0, w, T.track)
         if self.anim is None and self.value > 0:
-            self._line(0, (w * min(100.0, self.value) / 100), T.accent, "#4d4d4d")
+            self._line(0, (w * min(100.0, self.value) / 100), T.accent, T.track)
 
     def start(self, _interval=None):
         if self.anim is None:
@@ -1172,10 +1177,10 @@ class ProgressLine(tk.Canvas):
         self.pos = (self.pos + max(4, w // 90)) % (w + seg)
         self.delete("all")
         self._imgs = []
-        self._line(0, w, "#4d4d4d")
+        self._line(0, w, T.track)
         a, b = max(0, self.pos - seg), min(w, self.pos)
         if b - a > self.th:
-            self._line(a, b, T.accent, "#4d4d4d")
+            self._line(a, b, T.accent, T.track)
         self.anim = self.after(16, self._tick)
 
     def stop(self):

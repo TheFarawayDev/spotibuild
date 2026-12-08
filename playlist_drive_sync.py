@@ -61,7 +61,10 @@ from typing import Callable, Iterable, Optional
 
 APP_NAME = "MusicDriveSync"
 APP_AUTHOR = "TheFarawayDev"
-VERSION = "1.4.0"  # the release workflow stamps this from the git tag
+AUTHOR_URL = "https://github.com/TheFarawayDev"
+AVATAR_URL = "https://github.com/TheFarawayDev.png?size=160"
+RELEASES_URL = "https://github.com/TheFarawayDev/spotibuild/releases"
+VERSION = "1.5.0"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root)
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -392,6 +395,7 @@ class AppSettings:
     auto_sync: bool = False   # sync automatically when a set-up drive is plugged in
     threads: int = 8          # songs looked up / downloaded at the same time
     speed_version: int = 0    # settings migrations (1: threads default raised from 4 to 8)
+    splash: bool = True       # play the short startup animation
     system_title_bar: bool = False  # Windows: use the standard title bar instead of the app's own
 
     @classmethod

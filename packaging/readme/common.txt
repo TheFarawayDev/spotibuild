@@ -119,5 +119,11 @@ TROUBLESHOOTING
   .removed_tracks.json. Leave them there; deleting them makes that
   playlist start over.
 
+ABOUT AND CREDITS
+-----------------
+Settings -> About shows the version, who made the app and the credits
+(spotDL, yt-dlp, FFmpeg, Deno, Pillow, mutagen, Python and Tk).
+The short startup animation can be switched off in Settings -> This computer.
+
 Please only download music you have the right to use.
-MusicDriveSync by TheFarawayDev
+MusicDriveSync, made by TheFarawayDev
