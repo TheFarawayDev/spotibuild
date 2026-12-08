@@ -7,6 +7,9 @@ By **TheFarawayDev**.
 - **Drive detection**: removable drives (`D:`–`Z:`, `/media`, `/run/media`, `/mnt`) show up automatically, or pick any folder.
 - **One folder per playlist**, named after the playlist, with the drive's setup saved in `.music_drive_sync.json`.
 - **Incremental sync** via a per-folder `.sync.spotdl` state file: only new songs download.
+- **Automatic sync** every 5 minutes by default while the app is open. The drive's
+  `.music_drive_sync.json` records `last_synced` and `sync_every` (minutes, 0 = off), so the
+  schedule follows the drive. `--watch` does the same from the command line.
 - **Safe clean-up**: songs removed on Spotify are kept until you confirm a list of exactly what will be deleted.
 - **Setup & tools** screen installs spotDL, FFmpeg and Deno for the user.
 - **Settings**: auto-delete removed songs, quality, file naming, playlist covers (`folder.jpg` and

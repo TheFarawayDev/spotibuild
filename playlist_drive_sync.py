@@ -27,6 +27,8 @@ Usage
   MusicDriveSync --cli                          terminal menu instead
   MusicDriveSync --path E:\\ --sync-all [--prune] [--yes]
   MusicDriveSync --path /media/me/MP3 --add <playlist-url> [--folder "Road Trip"]
+  MusicDriveSync --path E:\\ --watch             keep syncing on the drive's schedule
+  MusicDriveSync --path E:\\ --every 15          change the drive's auto-sync interval
   MusicDriveSync --list-drives | --check | --version
 
 Requires spotDL (https://github.com/spotDL/spotify-downloader) and FFmpeg.
@@ -48,7 +50,7 @@ import subprocess
 import sys
 import urllib.request
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
@@ -58,7 +60,7 @@ from typing import Callable, Iterable, Optional
 
 APP_NAME = "MusicDriveSync"
 APP_AUTHOR = "TheFarawayDev"
-VERSION = "1.2.0"  # the release workflow stamps this from the git tag
+VERSION = "1.3.0"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root)
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -187,7 +189,7 @@ def init_console(no_color: bool) -> None:
     global _COLOR
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(errors="replace")  # never crash on odd chars
+            stream.reconfigure(errors="replace", line_buffering=True)  # no crashes on odd chars; logs stay live
         except (AttributeError, ValueError):
             pass
     try:
@@ -214,6 +216,48 @@ def human_size(n: float) -> str:
 
 def now_stamp() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def parse_time(text: str) -> Optional[datetime]:
+    """Read the times this app writes ("2026-12-07T21:40:05" or "2026-12-07 21:40")."""
+    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(text.strip(), fmt)
+        except (ValueError, AttributeError):
+            pass
+    return None
+
+
+def human_ago(when: Optional[datetime], now: Optional[datetime] = None) -> str:
+    if not when:
+        return "never"
+    seconds = ((now or datetime.now()) - when).total_seconds()
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)} h ago"
+    if seconds < 172800:
+        return "yesterday"
+    return when.strftime("%b %d").replace(" 0", " ")
+
+
+def human_interval(minutes: int) -> str:
+    if minutes <= 0:
+        return "Off"
+    if minutes < 60:
+        return f"Every {minutes} min"
+    if minutes == 60:
+        return "Every hour"
+    if minutes < 1440:
+        return f"Every {minutes // 60} hours"
+    return "Once a day"
+
+
+# Choices for automatic syncing (minutes; 0 = off).
+SYNC_INTERVALS = [0, 5, 10, 15, 30, 60, 180, 360, 1440]
+DEFAULT_SYNC_EVERY = 5
 
 
 def ask(prompt: str, default: str = "") -> str:
@@ -910,10 +954,33 @@ class DriveConfig:
     save_cover: bool = True          # save the playlist cover as folder.jpg / cover.jpg
     lyrics: bool = False             # save synced lyrics (.lrc)
     skip_explicit: bool = False
+    # Automatic syncing: recorded on the drive so any computer knows when it was last synced.
+    last_synced: str = ""            # when the last full sync finished (ISO time)
+    last_result: str = ""            # "ok" or "problems"
+    sync_every: int = DEFAULT_SYNC_EVERY   # minutes between automatic syncs; 0 = off
     is_new: bool = False
     load_warning: str = ""
 
     BOOL_OPTIONS = ("simple_names", "m3u", "playlist_album", "save_cover", "lyrics", "skip_explicit")
+
+    def last_synced_at(self) -> Optional[datetime]:
+        return parse_time(self.last_synced)
+
+    def next_sync_at(self) -> Optional[datetime]:
+        """When the next automatic sync is due (None when it's switched off)."""
+        if self.sync_every <= 0:
+            return None
+        last = self.last_synced_at()
+        return (last + timedelta(minutes=self.sync_every)) if last else datetime.now()
+
+    def sync_due(self, now: Optional[datetime] = None) -> bool:
+        due = self.next_sync_at()
+        return bool(due and self.playlists and (now or datetime.now()) >= due)
+
+    def unattended_cleanup(self) -> tuple[bool, bool]:
+        """(prune, assume_yes) for syncs nobody is watching: only delete
+        removed songs when the drive is set to delete them automatically."""
+        return (True, True) if self.removed_songs == "delete" else (False, False)
 
     @property
     def template(self) -> str:
@@ -965,6 +1032,12 @@ class DriveConfig:
         for name in cls.BOOL_OPTIONS:
             if isinstance(data.get(name), bool):
                 setattr(cfg, name, data[name])
+        cfg.last_synced = str(data.get("last_synced", ""))
+        cfg.last_result = str(data.get("last_result", ""))
+        try:
+            cfg.sync_every = max(0, int(data.get("sync_every", DEFAULT_SYNC_EVERY)))
+        except (TypeError, ValueError):
+            cfg.sync_every = DEFAULT_SYNC_EVERY
         extra = data.get("extra_spotdl_args", [])
         cfg.extra_spotdl_args = [str(a) for a in extra] if isinstance(extra, list) else []
         known = set(Playlist.__dataclass_fields__)
@@ -983,6 +1056,9 @@ class DriveConfig:
             "naming": self.naming,
             "bitrate": self.bitrate,
             "removed_songs": self.removed_songs,
+            "last_synced": self.last_synced,
+            "last_result": self.last_result,
+            "sync_every": self.sync_every,
             **{name: getattr(self, name) for name in self.BOOL_OPTIONS},
             "extra_spotdl_args": self.extra_spotdl_args,
             "playlists": [asdict(p) for p in self.playlists],
@@ -1460,11 +1536,20 @@ def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: 
     ui.header("Cancelled" if ui.cancelled else "Summary")
     for playlist, success in results:
         (ui.ok if success else ui.err)(playlist.name)
+    everything_ok = not ui.cancelled and all(success for _, success in results)
+    # Record the drive-wide "last synced" time; automatic syncing counts from it.
+    if not ui.cancelled and results and len(playlists) == len(cfg.playlists):
+        cfg.last_synced = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+        cfg.last_result = "ok" if everything_ok else "problems"
+        try:
+            cfg.save()
+        except OSError:
+            pass
     try:
         ui.info(f"{human_size(shutil.disk_usage(cfg.root).free)} free on {cfg.root}")
     except OSError:
         pass
-    return not ui.cancelled and all(success for _, success in results)
+    return everything_ok
 
 
 # --------------------------------------------------------------------------
@@ -1626,6 +1711,10 @@ def parse_args(argv: Optional[list[str]]) -> argparse.Namespace:
     parser.add_argument("--add", metavar="URL", help="add a Spotify playlist link, then exit")
     parser.add_argument("--folder", help="folder name for --add (default: playlist name)")
     parser.add_argument("--sync-all", action="store_true", help="sync every playlist, then exit")
+    parser.add_argument("--watch", action="store_true",
+                        help="keep running and sync whenever the drive's interval has passed")
+    parser.add_argument("--every", type=int, metavar="MIN",
+                        help="set the drive's automatic sync interval in minutes (0 = off) and save it")
     parser.add_argument("--prune", action="store_true", help="with --sync-all: delete tracks removed on Spotify")
     parser.add_argument("--yes", "-y", action="store_true", help="with --prune: delete without asking")
     parser.add_argument("--list-drives", action="store_true", help="show detected drives and exit")
@@ -1659,7 +1748,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"{APP_NAME} {VERSION}")
         return 0
 
-    terminal = args.cli or args.sync_all or args.add or args.list_drives or args.check
+    terminal = (args.cli or args.sync_all or args.add or args.list_drives or args.check
+                or args.watch or args.every is not None)
     if not terminal and gui_available():
         from musicdrivesync_gui import run_gui
 
@@ -1673,7 +1763,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         print_drives(detect_drives())
         return 0
 
-    batch = bool(args.sync_all or args.add)  # run-and-exit mode
+    batch = bool(args.sync_all or args.add or args.watch or args.every is not None)  # no menu
     tools = check_prerequisites(interactive=not (batch or args.check))
     if args.check:
         return 0 if tools else 1
@@ -1698,12 +1788,18 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         if batch:
             success = True
+            if args.every is not None:
+                cfg.sync_every = max(0, args.every)
+                cfg.save()
+                ok(f"Automatic sync: {human_interval(cfg.sync_every)} (saved on the drive).")
             if args.add:
                 success = add_playlist_cli(cfg, url=args.add, folder=args.folder, interactive=False) is not None
             if args.sync_all:
                 ui = ConsoleUI(interactive=False)
                 prune = True if args.prune else None  # None: use the drive's setting
                 success = sync_many(tools, cfg, cfg.playlists, prune, args.yes, ui, settings) and success
+            if args.watch:
+                return watch(tools, cfg, settings)
             return 0 if success else 1
 
         if menu(tools, cfg, settings) == "quit":
@@ -1711,6 +1807,28 @@ def main(argv: Optional[list[str]] = None) -> int:
         root = pick_location()
         if not root:
             return 0
+
+
+def watch(tools: Tools, cfg: DriveConfig, settings: AppSettings) -> int:
+    """Keep syncing on the drive's schedule until Ctrl+C or the drive is gone."""
+    import time
+
+    if cfg.sync_every <= 0:
+        cfg.sync_every = DEFAULT_SYNC_EVERY
+        warn(f"Automatic sync was off for this drive; using {human_interval(cfg.sync_every).lower()}.")
+    info(f"Watching {cfg.root}: {human_interval(cfg.sync_every).lower()}. Press Ctrl+C to stop.")
+    while True:
+        if not cfg.root.exists():
+            warn("The drive was removed. Stopping.")
+            return 0
+        fresh = DriveConfig.load(cfg.root)  # pick up changes made on another computer
+        fresh.sync_every = fresh.sync_every or cfg.sync_every
+        if fresh.sync_due():
+            prune, yes = fresh.unattended_cleanup()
+            sync_many(tools, fresh, fresh.playlists, prune, yes, ConsoleUI(interactive=False), settings)
+            due = fresh.next_sync_at()
+            info(f"Next sync at {due:%H:%M}." if due else "Automatic sync is off.")
+        time.sleep(20)
 
 
 def _launched_by_double_click() -> bool:

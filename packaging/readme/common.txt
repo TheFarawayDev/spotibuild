@@ -1,24 +1,36 @@
 
 SYNC A DRIVE
 ------------
-  1. Plug in the drive. It appears under DRIVE within a few seconds
-     (or use "Choose folder..." for any folder).
+  1. Plug in the drive. It appears in the list on the left within a few
+     seconds (or use "Choose folder..." for any folder).
   2. The first time, pick a music folder and format (MP3 works everywhere).
   3. Click "+ Add playlist" and paste a Spotify playlist link
      (in Spotify: ... -> Share -> Copy link to playlist).
      The playlist's name and cover are filled in for you.
-  4. Click "Sync all". Progress shows at the bottom; "Stop" is safe and
+  4. Click "Sync now". Progress shows at the bottom; "Stop" is safe and
      the next sync picks up where it left off.
-  5. When it says "All done", eject the drive safely.
+  5. When it says "Synced", eject the drive safely.
 
-Right-click a playlist for more: sync just that one, open its folder,
-open it in Spotify, rename or remove it.
+AUTOMATIC SYNC
+--------------
+While the app is open and the drive is connected, it syncs by itself
+every 5 minutes. The time of the last sync is saved in the drive's
+.music_drive_sync.json ("last_synced"), so the countdown carries on from
+the last sync even on another computer. Click the countdown box (or
+Drive settings -> Auto-sync) to change it: 5, 10, 15 or 30 minutes,
+1, 3 or 6 hours, once a day, or off.
+Automatic syncs never ask questions: songs removed on Spotify are only
+deleted then if the drive is set to "Delete them automatically".
+
+Search the playlist list (Ctrl+F) and click a column title to sort.
+Right-click a playlist (or use "More") to sync just that one, open its
+folder, open it in Spotify, rename or remove it.
 
 
 SETTINGS
 --------
 This drive (saved on the drive, so it travels with it):
-  * Format, quality (bitrate) and how files are named
+  * Format, quality (bitrate), how files are named, and auto-sync interval
   * Simple file names for older MP3 players
   * Songs removed from a playlist on Spotify: keep them, ask first,
     or delete them automatically
@@ -42,6 +54,8 @@ COMMAND LINE (optional, for scripts and scheduled tasks)
   MusicDriveSync --path <drive> --sync-all          sync, using the drive's settings
   MusicDriveSync --path <drive> --sync-all --prune --yes   also delete removed songs
   MusicDriveSync --path <drive> --add <link> [--folder "Name"]
+  MusicDriveSync --path <drive> --watch              keep syncing on the drive's schedule
+  MusicDriveSync --path <drive> --every 15           set the auto-sync interval (0 = off)
   MusicDriveSync --list-drives | --check | --version | --cli
 
 
