@@ -170,6 +170,68 @@ def main() -> int:
     assert found[0][1:] == ("MP3PLAYER", "USB drive") and found[1][2] == "shared folder", found
     print("[ok] Chromebook shared USB drives are detected")
 
+    # MP3 players (AGPTEK etc.): device profile, play order, album art
+    cfg_p = core.DriveConfig(root=work)
+    changed = cfg_p.apply_device("mp3player")
+    assert cfg_p.is_player and cfg_p.player_order and cfg_p.small_art and cfg_p.bitrate == "320k", changed
+    cfg_p.save()
+    again = core.DriveConfig.load(work)
+    assert again.device == "mp3player" and again.player_order and again.small_art
+    cfg_p.audio_format = "flac"
+    pl_p = core.Playlist(url="https://open.spotify.com/playlist/x", folder="Rally", name="Rally")
+    cmd = core.build_spotdl_command(core.Tools(["spotdl"], "4.6.0", "ffmpeg"), cfg_p, pl_p, work, False)
+    assert "--ffmpeg-args=-sample_fmt s16 -ar 44100" in cmd and "--m3u" in cmd, cmd
+    print("[ok] MP3-player profile: settings, CD-quality FLAC, playlist file for the play order")
+
+    folder_p = work / "Rally"
+    folder_p.mkdir()
+    for name in ("B - Two.mp3", "A - One.mp3", "A - One.lrc", "Z - Gone.mp3", "folder.jpg", ".sync.spotdl",
+                 "._A - One.mp3"):
+        (folder_p / name).write_bytes(b"x")
+    (folder_p / "Rally.m3u8").write_text("B - Two.mp3\nA - One.mp3\n", encoding="utf-8")
+    assert core.remove_junk(folder_p) == 1 and not (folder_p / "._A - One.mp3").exists()
+    order = core.desired_order(folder_p, pl_p)
+    assert order[:4] == ["B - Two.mp3", "A - One.mp3", "A - One.lrc", "Z - Gone.mp3"], order
+    assert set(order) == {p.name for p in folder_p.iterdir()}, order
+    before = sorted(p.name for p in folder_p.iterdir())
+    core.sort_folder_for_player(folder_p, order)
+    assert sorted(p.name for p in folder_p.iterdir()) == before
+    assert not any(p.name.startswith(core.SORT_TMP_PREFIX) for p in work.iterdir())
+    # an interrupted re-order is put back on the next sync
+    tmp = work / (core.SORT_TMP_PREFIX + "Rally")
+    tmp.mkdir()
+    os.replace(folder_p / "B - Two.mp3", tmp / "B - Two.mp3")
+    assert core.recover_sorting(work) == 1 and (folder_p / "B - Two.mp3").exists() and not tmp.exists()
+    print("[ok] play order: playlist order with lyrics, nothing lost, interrupted re-order recovered")
+
+    try:
+        import io
+
+        from mutagen.id3 import APIC, ID3
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (640, 640), "blue").save(buf, format="JPEG", progressive=True)
+        mp3 = folder_p / "A - One.mp3"
+        mp3.write_bytes(b"")
+        tags = ID3()
+        tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=buf.getvalue()))
+        tags.save(mp3, v2_version=4)
+        assert core.make_art_player_friendly(mp3)
+        art = Image.open(io.BytesIO(ID3(mp3).getall("APIC")[0].data))
+        assert max(art.size) <= 300 and not art.info.get("progressive"), (art.size, art.info)
+        assert ID3(mp3).version[:2] == (2, 3)
+        assert not core.make_art_player_friendly(mp3)  # already fine: left alone
+        print("[ok] album art shrunk to a 300px baseline JPEG in ID3v2.3 for player screens")
+    except ImportError:
+        print("[skip] mutagen/Pillow not installed: album art test")
+
+    core.is_drive_root = lambda path: True  # pretend `work` is a whole drive
+    assert "FAT32" in core.filesystem_advice("NTFS", cfg_p)
+    assert core.filesystem_advice("FAT32", cfg_p) == ""
+    assert core.filesystem_advice("NTFS", core.DriveConfig(root=work)) == ""
+    print("[ok] warns when an MP3 player's drive isn't FAT32")
+
     print("All engine tests passed.")
     return 0
 

@@ -47,6 +47,7 @@ import shutil
 import signal
 import string
 import subprocess
+import time
 import sys
 import urllib.request
 from dataclasses import asdict, dataclass, field
@@ -60,7 +61,7 @@ from typing import Callable, Iterable, Optional
 
 APP_NAME = "MusicDriveSync"
 APP_AUTHOR = "TheFarawayDev"
-VERSION = "1.3.0"  # the release workflow stamps this from the git tag
+VERSION = "1.3.1"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root)
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -95,6 +96,20 @@ REMOVED_POLICIES = {
 }
 DEFAULT_TEMPLATE = NAMING["artist-title"][1]
 COVER_NAMES = ("folder.jpg", "cover.jpg")  # what Windows, Rockbox and most players look for
+SORT_TMP_PREFIX = ".mds-sorting-"          # temporary folder used while re-ordering files
+READY_NAME = ".player_ready.json"          # which files already have player-sized album art
+
+# What the drive is used in. Choosing a device applies the settings that suit it.
+DEVICES = {
+    "generic": ("USB drive / any device", {}),
+    "mp3player": ("AGPTEK or other MP3 player", {
+        "audio_format": "mp3", "bitrate": "320k", "lyrics": True, "player_order": True,
+        "small_art": True, "save_cover": True}),
+    "car": ("Car stereo", {
+        "audio_format": "mp3", "bitrate": "320k", "player_order": True, "small_art": True,
+        "simple_names": True}),
+}
+PLAYER_FORMATS = {"mp3", "flac", "wav"}    # what basic MP3 players (AGPTEK etc.) can play
 
 
 def _augment_path() -> None:
@@ -955,6 +970,9 @@ class DriveConfig:
     save_cover: bool = True          # save the playlist cover as folder.jpg / cover.jpg
     lyrics: bool = False             # save synced lyrics (.lrc)
     skip_explicit: bool = False
+    device: str = "generic"          # key of DEVICES
+    player_order: bool = False       # re-order files so simple players play them in playlist order
+    small_art: bool = False          # shrink embedded album art to what small player screens show
     # Automatic syncing: recorded on the drive so any computer knows when it was last synced.
     last_synced: str = ""            # when the last full sync finished (ISO time)
     last_result: str = ""            # "ok" or "problems"
@@ -962,7 +980,22 @@ class DriveConfig:
     is_new: bool = False
     load_warning: str = ""
 
-    BOOL_OPTIONS = ("simple_names", "m3u", "playlist_album", "save_cover", "lyrics", "skip_explicit")
+    BOOL_OPTIONS = ("simple_names", "m3u", "playlist_album", "save_cover", "lyrics", "skip_explicit",
+                    "player_order", "small_art")
+
+    @property
+    def is_player(self) -> bool:
+        return self.device in ("mp3player", "car")
+
+    def apply_device(self, device: str) -> list[str]:
+        """Switch to a device and apply its recommended settings; returns what changed."""
+        self.device = device if device in DEVICES else "generic"
+        changed = []
+        for name, value in DEVICES[self.device][1].items():
+            if getattr(self, name) != value:
+                setattr(self, name, value)
+                changed.append(name)
+        return changed
 
     def last_synced_at(self) -> Optional[datetime]:
         return parse_time(self.last_synced)
@@ -1030,6 +1063,8 @@ class DriveConfig:
         cfg.bitrate = bitrate if bitrate in BITRATES else "auto"
         removed = str(data.get("removed_songs", "keep"))
         cfg.removed_songs = removed if removed in REMOVED_POLICIES else "keep"
+        device = str(data.get("device", "generic"))
+        cfg.device = device if device in DEVICES else "generic"
         for name in cls.BOOL_OPTIONS:
             if isinstance(data.get(name), bool):
                 setattr(cfg, name, data[name])
@@ -1057,6 +1092,7 @@ class DriveConfig:
             "naming": self.naming,
             "bitrate": self.bitrate,
             "removed_songs": self.removed_songs,
+            "device": self.device,
             "last_synced": self.last_synced,
             "last_result": self.last_result,
             "sync_every": self.sync_every,
@@ -1067,9 +1103,10 @@ class DriveConfig:
         write_json_atomic(self.path, data)
         self.is_new = False
 
-    def initialize(self, music_dir: str, audio_format: str) -> None:
+    def initialize(self, music_dir: str, audio_format: str, device: str = "generic") -> None:
         """First-time setup of a drive."""
         self.music_dir = safe_folder_name(music_dir) if music_dir.strip() else ""
+        self.apply_device(device)
         self.audio_format = audio_format if audio_format in AUDIO_FORMATS else "mp3"
         self.music_root.mkdir(parents=True, exist_ok=True)
         self.save()
@@ -1359,8 +1396,11 @@ def build_spotdl_command(tools: Tools, cfg: DriveConfig, playlist: Playlist, fol
         cmd += ["--bitrate", cfg.bitrate]
     if cfg.simple_names:
         cmd += ["--restrict", "ascii"]
-    if cfg.m3u:
+    if cfg.m3u or cfg.player_order:  # the playlist file also tells us the playlist order
         cmd += ["--m3u", f"{playlist.folder}.m3u8"]
+    if cfg.is_player and cfg.audio_format in ("flac", "wav"):
+        # Basic players handle CD-quality audio; 24-bit / 48 kHz files can stutter or be skipped.
+        cmd.append("--ffmpeg-args=-sample_fmt s16 -ar 44100")
     if cfg.playlist_album:
         cmd.append("--playlist-numbering")
     if cfg.lyrics:
@@ -1505,11 +1545,371 @@ def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Opt
         prune = cfg.removed_songs in ("ask", "delete")
     if prune and cfg.removed_songs == "delete":
         assume_yes = True
+    result = True
     if pending_list:
         if prune:
-            return prune_removed(tools, cfg, playlist, folder, pending_list, assume_yes, ui, settings)
-        ui.info(f"{len(pending_list)} track(s) removed on Spotify are still on the drive (kept).")
+            result = prune_removed(tools, cfg, playlist, folder, pending_list, assume_yes, ui, settings)
+        else:
+            ui.info(f"{len(pending_list)} track(s) removed on Spotify are still on the drive (kept).")
+    if not ui.cancelled:
+        prepare_for_player(cfg, playlist, folder, ui)
+    return result
+
+
+# --------------------------------------------------------------------------
+# MP3 players (AGPTEK and similar): play order, album art, junk files
+# --------------------------------------------------------------------------
+
+
+def playlist_order(folder: Path, playlist: Playlist) -> list[str]:
+    """File names in playlist order, read from the .m3u8 spotDL writes."""
+    m3u = folder / f"{playlist.folder}.m3u8"
+    try:
+        lines = m3u.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    return [Path(line.strip().replace("\\", "/")).name for line in lines
+            if line.strip() and not line.startswith("#")]
+
+
+def desired_order(folder: Path, playlist: Playlist) -> list[str]:
+    """Every file in the folder in the order a player should find it: songs in playlist
+    order (each followed by its lyrics), songs no longer in the playlist, then the rest."""
+    try:
+        files = [p.name for p in folder.iterdir() if p.is_file()]
+    except OSError:
+        return []
+    present, seen, out = set(files), set(), []
+
+    def add(name: str) -> None:
+        if name in present and name not in seen:
+            seen.add(name)
+            out.append(name)
+
+    audio = [f for f in files if Path(f).suffix.lower() in AUDIO_EXTS]
+    for name in playlist_order(folder, playlist) + sorted(audio, key=str.lower):
+        if name in present and Path(name).suffix.lower() in AUDIO_EXTS:
+            add(name)
+            add(str(Path(name).with_suffix(".lrc")))
+    for name in sorted(files, key=str.lower):
+        add(name)
+    return out
+
+
+def sort_folder_for_player(folder: Path, order: list[str]) -> bool:
+    """Make the folder's directory order match `order`.
+
+    MP3 players such as AGPTEK, and most car stereos, play a folder in the order its
+    files were copied (the FAT directory order), not by name. Moving every file out
+    and back in the wanted order rewrites that order. The files never leave the drive
+    (they are only renamed), and an interrupted run is undone by recover_sorting().
+    Returns True when the folder was re-ordered.
+    """
+    try:
+        current = [n for n in os.listdir(folder) if (folder / n).is_file()]
+    except OSError:
+        return False
+    def songs(names):  # only the songs' order matters to a player
+        return [n for n in names if Path(n).suffix.lower() in AUDIO_EXTS]
+
+    if songs(current) == songs(order) or len(songs(order)) < 2:
+        return False
+    tmp = folder.parent / (SORT_TMP_PREFIX + folder.name)
+    tmp.mkdir(exist_ok=True)
+    try:
+        for name in current:
+            os.replace(folder / name, tmp / name)
+        for name in order:
+            if (tmp / name).exists():
+                os.replace(tmp / name, folder / name)
+    finally:
+        for left in list(tmp.iterdir()):  # anything not in `order`, or after an error
+            os.replace(left, folder / left.name)
+        tmp.rmdir()
     return True
+
+
+def recover_sorting(music_root: Path) -> int:
+    """Put back files left in a sorting folder by an interrupted re-order."""
+    moved = 0
+    try:
+        tmps = [p for p in music_root.iterdir() if p.is_dir() and p.name.startswith(SORT_TMP_PREFIX)]
+    except OSError:
+        return 0
+    for tmp in tmps:
+        target = music_root / tmp.name[len(SORT_TMP_PREFIX):]
+        target.mkdir(exist_ok=True)
+        for item in tmp.iterdir():
+            if not (target / item.name).exists():
+                os.replace(item, target / item.name)
+                moved += 1
+        try:
+            tmp.rmdir()
+        except OSError:
+            pass
+    return moved
+
+
+def remove_junk(folder: Path) -> int:
+    """Delete macOS "._name.mp3" / .DS_Store helper files: basic players list them as
+    songs that won't play."""
+    removed = 0
+    try:
+        for p in folder.iterdir():
+            if p.is_file() and (p.name.startswith("._") or p.name == ".DS_Store"):
+                p.unlink()
+                removed += 1
+    except OSError:
+        pass
+    return removed
+
+
+def shrink_cover(data: bytes, size: int = 300) -> Optional[bytes]:
+    """A small baseline JPEG for players that can't show large or progressive art.
+    None when the picture is already fine (or Pillow is missing)."""
+    try:
+        import io
+
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        img = Image.open(io.BytesIO(data))
+        if img.format == "JPEG" and max(img.size) <= size and not img.info.get("progressive") \
+                and not img.info.get("progression"):
+            return None
+        img = img.convert("RGB")
+        img.thumbnail((size, size), Image.LANCZOS)
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=88, optimize=True, progressive=False)
+        return out.getvalue()
+    except Exception:
+        return None
+
+
+def make_art_player_friendly(path: Path) -> bool:
+    """Shrink the album art inside one MP3 or FLAC file. True if the file changed."""
+    try:
+        if path.suffix.lower() == ".mp3":
+            from mutagen.id3 import APIC, ID3, ID3NoHeaderError
+
+            try:
+                tags = ID3(path)
+            except ID3NoHeaderError:
+                return False
+            changed = False
+            for key in [k for k in tags.keys() if k.startswith("APIC")]:
+                frame = tags[key]
+                small = shrink_cover(frame.data)
+                if small:
+                    tags.delall(key)
+                    tags.add(APIC(encoding=frame.encoding, mime="image/jpeg", type=frame.type,
+                                  desc=frame.desc, data=small))
+                    changed = True
+            if changed:
+                tags.save(path, v2_version=3)  # ID3v2.3: what basic players read
+            return changed
+        if path.suffix.lower() == ".flac":
+            from mutagen.flac import FLAC, Picture
+
+            audio = FLAC(path)
+            pictures, changed = list(audio.pictures), False
+            for i, pic in enumerate(pictures):
+                small = shrink_cover(pic.data)
+                if small:
+                    new = Picture()
+                    new.type, new.mime, new.desc, new.data = pic.type, "image/jpeg", pic.desc, small
+                    new.width = new.height = 300
+                    new.depth = 24
+                    pictures[i], changed = new, True
+            if changed:
+                audio.clear_pictures()
+                for pic in pictures:
+                    audio.add_picture(pic)
+                audio.save()
+            return changed
+    except ImportError:
+        raise
+    except Exception:
+        return False
+    return False
+
+
+def shrink_folder_art(folder: Path, ui: ConsoleUI) -> int:
+    """Shrink album art in files not handled before (remembered in .player_ready.json)."""
+    try:
+        import mutagen  # noqa: F401  (only checking it's installed)
+    except ImportError:
+        ui.warn("Player-sized album art needs the 'mutagen' package (pip install mutagen).")
+        return 0
+    record_path = folder / READY_NAME
+    record = read_json(record_path)
+    record = record if isinstance(record, dict) else {}
+    changed, seen = 0, {}
+    for p in sorted(folder.iterdir()):
+        if p.suffix.lower() not in (".mp3", ".flac") or not p.is_file():
+            continue
+        try:
+            stamp = p.stat().st_size
+        except OSError:
+            continue
+        if record.get(p.name) == stamp:
+            seen[p.name] = stamp
+            continue
+        if make_art_player_friendly(p):
+            changed += 1
+        try:
+            seen[p.name] = p.stat().st_size
+        except OSError:
+            pass
+    if seen != record:
+        try:
+            write_json_atomic(record_path, seen)
+        except OSError:
+            pass
+    return changed
+
+
+def prepare_for_player(cfg: DriveConfig, playlist: Playlist, folder: Path, ui: ConsoleUI) -> None:
+    """After a sync: tidy the folder for MP3 players / car stereos."""
+    try:
+        if cfg.is_player or cfg.player_order:
+            junk = remove_junk(folder)
+            if junk:
+                ui.info(f"Removed {junk} hidden macOS file(s) players would list as songs.")
+        if cfg.small_art:
+            shrunk = shrink_folder_art(folder, ui)
+            if shrunk:
+                ui.info(f"Album art made player-sized in {shrunk} song(s).")
+        if cfg.player_order:
+            if sort_folder_for_player(folder, desired_order(folder, playlist)):
+                ui.info("Songs re-ordered so the player plays them in playlist order.")
+    except OSError as exc:
+        ui.warn(f"Couldn't finish preparing the folder for your player: {exc}")
+
+
+# --------------------------------------------------------------------------
+# Drive details: file system, ejecting
+# --------------------------------------------------------------------------
+
+
+def filesystem_type(path: Path) -> str:
+    """'FAT32', 'exFAT', 'NTFS', 'APFS'… for the drive holding `path` ('' if unknown)."""
+    try:
+        if IS_WINDOWS:
+            import ctypes
+
+            root = os.path.splitdrive(str(Path(path).resolve()))[0] + "\\"
+            name = ctypes.create_unicode_buffer(64)
+            if ctypes.windll.kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, 64):
+                return name.value
+            return ""
+        path = Path(path).resolve()
+        if IS_LINUX:
+            best, fstype = "", ""
+            with open("/proc/self/mounts", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 3:
+                        continue
+                    mnt = parts[1].replace("\\040", " ")
+                    if (str(path) == mnt or str(path).startswith(mnt.rstrip("/") + "/")) and len(mnt) >= len(best):
+                        best, fstype = mnt, parts[2]
+            return {"vfat": "FAT32", "msdos": "FAT", "exfat": "exFAT", "ntfs": "NTFS", "ntfs3": "NTFS",
+                    "fuseblk": "NTFS/exFAT", "ext4": "ext4", "btrfs": "Btrfs", "xfs": "XFS",
+                    "9p": "", "virtiofs": "", "fuse.sshfs": ""}.get(fstype, fstype)
+        if IS_MAC:
+            out = subprocess.run(["mount"], capture_output=True, text=True, timeout=5).stdout
+            best, fstype = "", ""
+            for line in out.splitlines():
+                m = re.match(r"^.+? on (.+?) \(([^,)]+)", line)
+                if m and (str(path) == m.group(1) or str(path).startswith(m.group(1).rstrip("/") + "/")) \
+                        and len(m.group(1)) >= len(best):
+                    best, fstype = m.group(1), m.group(2)
+            return {"msdos": "FAT32", "exfat": "exFAT", "ntfs": "NTFS", "apfs": "APFS", "hfs": "Mac OS"}.get(
+                fstype, fstype)
+    except Exception:
+        return ""
+    return ""
+
+
+def is_drive_root(path: Path) -> bool:
+    """True for the top of a drive (E:\\, /media/me/PLAYER), where a player's own format matters."""
+    try:
+        p = Path(path).resolve()
+        if IS_WINDOWS:
+            return str(p) == p.anchor
+        return os.path.ismount(p) and str(p) != "/"
+    except OSError:
+        return False
+
+
+def filesystem_advice(fs: str, cfg: Optional[DriveConfig] = None) -> str:
+    """A warning when an MP3 player probably can't read this drive's format."""
+    if not fs or not (cfg and cfg.is_player) or not is_drive_root(cfg.root):
+        return ""  # folders on the computer's own disk are fine whatever their format
+    if fs.upper().startswith("NTFS") or fs in ("APFS", "Mac OS", "ext4", "Btrfs", "XFS"):
+        return (f"This drive uses {fs}. MP3 players like AGPTEK need FAT32: back up the music, "
+                "then format the player from its own Settings menu.")
+    if fs == "exFAT":
+        return "This drive uses exFAT. Many MP3 players (and AGPTEK memory cards) need FAT32."
+    return ""
+
+
+def eject_drive(root: Path) -> tuple[bool, str]:
+    """Safely eject a USB drive / MP3 player. Returns (ok, message)."""
+    root = Path(root)
+    try:
+        if IS_CHROMEOS:
+            return False, "On a Chromebook, eject the drive from the Files app."
+        if IS_WINDOWS:
+            letter = os.path.splitdrive(str(root.resolve()))[0]
+            if not letter:
+                return False, "Only whole drives (like E:) can be ejected."
+            script = ("$s = New-Object -ComObject Shell.Application; "
+                      f"$d = $s.Namespace(17).ParseName('{letter}'); "
+                      "if ($d) { $d.InvokeVerb('Eject') } else { exit 2 }")
+            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                           capture_output=True, timeout=30, creationflags=NO_WINDOW)
+            for _ in range(20):
+                if not Path(letter + "\\").exists():
+                    return True, f"{letter} can be unplugged."
+                time.sleep(0.5)
+            return False, f"{letter} is still in use. Close anything using it and try again."
+        os.sync()
+        mount = root.resolve()
+        if IS_MAC:
+            r = subprocess.run(["diskutil", "eject", str(mount)], capture_output=True, text=True, timeout=60)
+            return (r.returncode == 0,
+                    "Safe to unplug." if r.returncode == 0 else (r.stderr or r.stdout).strip() or "Couldn't eject.")
+        # Linux: find the mount point and its device
+        best, device = "", ""
+        with open("/proc/self/mounts", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.split()
+                mnt = parts[1].replace("\\040", " ") if len(parts) > 1 else ""
+                if mnt and (str(mount) == mnt or str(mount).startswith(mnt.rstrip("/") + "/")) and len(mnt) > len(best):
+                    best, device = mnt, parts[0]
+        if not best or best == "/":
+            return False, "This folder isn't on a removable drive."
+        attempts = []
+        if shutil.which("udisksctl") and device.startswith("/dev/"):
+            attempts.append(["udisksctl", "unmount", "-b", device])
+        if shutil.which("gio"):
+            attempts.append(["gio", "mount", "-u", best])
+        attempts.append(["umount", best])
+        last = ""
+        for cmd in attempts:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if r.returncode == 0:
+                if shutil.which("udisksctl") and device.startswith("/dev/"):
+                    disk = re.sub(r"p?\d+$", "", device) if re.search(r"\d$", device) else device
+                    subprocess.run(["udisksctl", "power-off", "-b", disk], capture_output=True, timeout=30)
+                return True, "Safe to unplug."
+            last = (r.stderr or r.stdout).strip()
+        return False, last or "Couldn't eject the drive."
+    except Exception as exc:
+        return False, f"Couldn't eject: {exc}"
 
 
 def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: Optional[bool],
@@ -1518,6 +1918,16 @@ def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: 
     if not playlists:
         ui.info("No playlists to sync. Add one first.")
         return True
+    if recover_sorting(cfg.music_root):
+        ui.warn("Put back files from an interrupted re-order.")
+    try:
+        free = shutil.disk_usage(cfg.root).free
+        if free < 300 * 2**20:
+            ui.warn(f"Only {human_size(free)} free on the drive; new songs may not fit.")
+    except OSError:
+        pass
+    if cfg.is_player and cfg.audio_format not in PLAYER_FORMATS:
+        ui.warn(f"{cfg.audio_format.upper()} files may not play on your MP3 player; MP3 is the safe choice.")
     results: list[tuple[Playlist, bool]] = []
     for index, playlist in enumerate(playlists):
         if ui.cancelled:
@@ -1716,6 +2126,9 @@ def parse_args(argv: Optional[list[str]]) -> argparse.Namespace:
                         help="keep running and sync whenever the drive's interval has passed")
     parser.add_argument("--every", type=int, metavar="MIN",
                         help="set the drive's automatic sync interval in minutes (0 = off) and save it")
+    parser.add_argument("--device", choices=list(DEVICES),
+                        help="what the drive is for (mp3player = AGPTEK and similar); applies its settings")
+    parser.add_argument("--eject", action="store_true", help="safely eject the drive at the end")
     parser.add_argument("--prune", action="store_true", help="with --sync-all: delete tracks removed on Spotify")
     parser.add_argument("--yes", "-y", action="store_true", help="with --prune: delete without asking")
     parser.add_argument("--list-drives", action="store_true", help="show detected drives and exit")
@@ -1750,7 +2163,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     terminal = (args.cli or args.sync_all or args.add or args.list_drives or args.check
-                or args.watch or args.every is not None)
+                or args.watch or args.every is not None or args.device or args.eject)
     if not terminal and gui_available():
         from musicdrivesync_gui import run_gui
 
@@ -1764,7 +2177,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         print_drives(detect_drives())
         return 0
 
-    batch = bool(args.sync_all or args.add or args.watch or args.every is not None)  # no menu
+    batch = bool(args.sync_all or args.add or args.watch or args.every is not None
+                 or args.device or args.eject)  # no menu
     tools = check_prerequisites(interactive=not (batch or args.check))
     if args.check:
         return 0 if tools else 1
@@ -1793,6 +2207,13 @@ def main(argv: Optional[list[str]] = None) -> int:
                 cfg.sync_every = max(0, args.every)
                 cfg.save()
                 ok(f"Automatic sync: {human_interval(cfg.sync_every)} (saved on the drive).")
+            if args.device:
+                changed = cfg.apply_device(args.device)
+                cfg.save()
+                ok(f"Device: {DEVICES[cfg.device][0]}" + (f" (changed: {', '.join(changed)})" if changed else ""))
+                advice = filesystem_advice(filesystem_type(cfg.root), cfg)
+                if advice:
+                    warn(advice)
             if args.add:
                 success = add_playlist_cli(cfg, url=args.add, folder=args.folder, interactive=False) is not None
             if args.sync_all:
@@ -1801,6 +2222,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                 success = sync_many(tools, cfg, cfg.playlists, prune, args.yes, ui, settings) and success
             if args.watch:
                 return watch(tools, cfg, settings)
+            if args.eject:
+                ejected, message = eject_drive(cfg.root)
+                (ok if ejected else err)(message)
+                success = success and ejected
             return 0 if success else 1
 
         if menu(tools, cfg, settings) == "quit":

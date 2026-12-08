@@ -34,4 +34,5 @@ shoot prune 4 "${FAKE[@]}" MDS_DEMO_DIALOG=prune
 shoot settings 4 "${FAKE[@]}" MDS_DEMO_DIALOG=settings
 shoot settings-pc 4 "${FAKE[@]}" MDS_DEMO_DIALOG=settings-pc
 shoot menu 4 "${FAKE[@]}" MDS_DEMO_DIALOG=menu
+shoot drive 4 "${FAKE[@]}" MDS_DEMO_DIALOG=drive
 shoot setup 6 MDS_SHOW_SETUP=1 MUSICDRIVESYNC_SPOTDL=/nonexistent PATH=/usr/bin:/bin MUSICDRIVESYNC_FFMPEG=

@@ -11,6 +11,11 @@ By **TheFarawayDev**.
   `.music_drive_sync.json` records `last_synced` and `sync_every` (minutes, 0 = off), so the
   schedule follows the drive. `--watch` does the same from the command line.
 - **Safe clean-up**: songs removed on Spotify are kept until you confirm a list of exactly what will be deleted.
+- **MP3 players (AGPTEK and similar) and car stereos**: a device setting that picks MP3 320k,
+  re-orders files after each sync so folder play follows the playlist (these players play in
+  FAT copy order, not by name), shrinks embedded album art to a 300 px baseline JPEG (ID3v2.3),
+  keeps FLAC at 16-bit / 44.1 kHz, removes macOS `._` files, warns about non-FAT32 drives, and
+  an **Eject** button / `--eject` for safe unplugging.
 - **Setup & tools** screen installs spotDL, FFmpeg and Deno for the user.
 - **Settings**: auto-delete removed songs, quality, file naming, playlist covers (`folder.jpg` and
   one-album-per-playlist art), `.m3u8` playlist files, lyrics, skip explicit, auto-sync on plug-in.
@@ -41,7 +46,7 @@ use **Run workflow** to build everything without releasing.
 ## Run from source
 
 ```bash
-pip install spotdl          # plus FFmpeg: spotdl --download-ffmpeg
+pip install spotdl pillow mutagen   # plus FFmpeg: spotdl --download-ffmpeg
 python playlist_drive_sync.py          # window
 python playlist_drive_sync.py --cli    # terminal menu
 ```

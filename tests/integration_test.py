@@ -96,6 +96,16 @@ def main() -> int:
         out = run("--path", str(drive), "--sync-all")
         assert files() == ["Artist - Song 1.mp3", "Artist - Song 4.mp3"], files()
         step("re-sync is a no-op")
+
+        out = run("--path", str(drive), "--device", "mp3player")
+        cfg = json.loads((drive / ".music_drive_sync.json").read_text(encoding="utf-8"))
+        assert cfg["device"] == "mp3player" and cfg["player_order"] and cfg["small_art"], cfg
+        playlist_file.write_text(json.dumps([song(4), song(5), song(1)]))
+        run("--path", str(drive), "--sync-all")
+        assert files() == ["Artist - Song 1.mp3", "Artist - Song 4.mp3", "Artist - Song 5.mp3"], files()
+        m3u = (drive / "Music" / "Road_ Trip" / "Road_ Trip.m3u8").read_text(encoding="utf-8").split()
+        assert m3u and not any(p.name.startswith(".mds-sorting") for p in (drive / "Music").iterdir())
+        step("--device mp3player: player settings, sync re-orders files without losing any")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

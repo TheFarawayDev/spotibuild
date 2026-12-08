@@ -54,6 +54,10 @@ def main() -> int:
             print(f'Downloaded "{song["artists"][0]} - {song["name"]}": https://music.youtube.com/watch?v=x{i}')
         print(f"{i}/{len(playlist)} complete")
 
+    if "--m3u" in args:  # like spotDL: a playlist file listing the songs in playlist order
+        with open(args[args.index("--m3u") + 1], "w", encoding="utf-8") as f:
+            f.write("".join(file_for(song) + "\n" for song in playlist))
+
     with open(state_path, "w", encoding="utf-8") as f:
         json.dump({"type": "sync", "query": ["https://open.spotify.com/playlist/x"], "songs": playlist}, f)
     return 0
