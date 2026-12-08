@@ -375,6 +375,7 @@ class AppSettings:
     last_root: str = ""
     auto_sync: bool = False   # sync automatically when a set-up drive is plugged in
     threads: int = 4          # songs downloaded at the same time
+    system_title_bar: bool = False  # Windows: use the standard title bar instead of the app's own
 
     @classmethod
     def load(cls) -> "AppSettings":

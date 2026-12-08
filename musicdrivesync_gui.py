@@ -26,9 +26,10 @@ from typing import Callable, Optional
 import playlist_drive_sync as core
 import musicdrivesync_widgets as wg
 from musicdrivesync_icon import ICON_28, ICON_64
-from musicdrivesync_widgets import (F, T, Dot, Dropdown, InputBox, PillButton, ProgressLine, RadioGroup,
-                                    Rounded, Tabs, Toggle, blend, draw_round, icon_chevron, icon_dots,
-                                    icon_download, icon_folder, icon_open, icon_plus, icon_search,
+from musicdrivesync_widgets import (F, T, Dropdown, InputBox, PillButton, ProgressLine, RadioGroup,
+                                    Rounded, StatusLight, Tabs, ThinScrollbar, Toggle, blend, draw_icon,
+                                    draw_round, icon_alert, icon_check, icon_dots,
+                                    icon_folder, icon_open, icon_plus, icon_search,
                                     icon_sliders, icon_stop, icon_sync, icon_usb, popup_menu, px)
 
 IS_WINDOWS = core.IS_WINDOWS
@@ -69,8 +70,21 @@ def enable_dpi_awareness() -> None:
         pass
 
 
-def dark_title_bar(win: tk.Misc) -> None:
-    """Match the Windows 10/11 title bar to the dark theme."""
+def _colorref(color: str) -> int:
+    r, g, b = int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
+    return r | (g << 8) | (b << 16)
+
+
+def _dwm(hwnd: int, attribute: int, value: int) -> bool:
+    import ctypes
+
+    v = ctypes.c_int(value)
+    return ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(v), ctypes.sizeof(v)) == 0
+
+
+def dark_title_bar(win: tk.Misc, caption: str = "#000000") -> None:
+    """Dark Windows title bar. On Windows 11 it also takes the window's own colour,
+    so the minimise / maximise / close buttons sit on the app's background."""
     if not IS_WINDOWS:
         return
     try:
@@ -78,12 +92,12 @@ def dark_title_bar(win: tk.Misc) -> None:
 
         win.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
-        value = ctypes.c_int(1)
         for attribute in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new, old)
-            if ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value)
-            ) == 0:
+            if _dwm(hwnd, attribute, 1):
                 break
+        _dwm(hwnd, 35, _colorref(caption))     # DWMWA_CAPTION_COLOR (Windows 11)
+        _dwm(hwnd, 36, _colorref("#ffffff"))   # DWMWA_TEXT_COLOR
+        _dwm(hwnd, 34, _colorref("#2a2a2a"))   # DWMWA_BORDER_COLOR
     except Exception:
         pass
 
@@ -201,7 +215,7 @@ class ScrollArea(tk.Frame):
     def __init__(self, parent, bg: str):
         super().__init__(parent, bg=bg)
         self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
-        self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.bar = ThinScrollbar(self, command=self.canvas.yview, width=10)
         self.inner = tk.Frame(self.canvas, bg=bg)
         self.window = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
         self.canvas.configure(yscrollcommand=self.bar.set)
@@ -224,10 +238,9 @@ class ScrollArea(tk.Frame):
     def _update(self) -> None:
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
         needs = self.inner.winfo_reqheight() > self.canvas.winfo_height() > 1
-        if needs and not self.bar.winfo_ismapped():
-            self.bar.pack(side="right", fill="y", before=self.canvas)
-        elif not needs and self.bar.winfo_ismapped():
-            self.bar.pack_forget()
+        if not self.bar.winfo_ismapped():
+            self.bar.pack(side="right", fill="y", before=self.canvas)  # empty until needed
+        if not needs:
             self.canvas.yview_moveto(0)
 
     def _wheel(self, on: bool) -> None:
@@ -240,9 +253,219 @@ class ScrollArea(tk.Frame):
                 self.canvas.unbind_all(seq)
 
     def _on_wheel(self, event) -> None:
-        if self.bar.winfo_ismapped():
+        if self.inner.winfo_reqheight() > self.canvas.winfo_height():
             step = -1 if event.delta > 0 else 1
             self.canvas.yview_scroll(step * (1 if core.IS_MAC else 2), "units")
+
+
+# --------------------------------------------------------------------------
+# Windows: the app's own title bar (Spotify-style minimise / maximise / close)
+# --------------------------------------------------------------------------
+
+WIN_GLYPHS = {"min": "\ue921", "max": "\ue922", "restore": "\ue923", "close": "\ue8bb"}
+
+
+class WindowChrome:
+    """Replaces the Windows title bar with one drawn in the app's colours.
+
+    The window keeps its taskbar button, Alt+Tab entry and Alt+F4; it can be
+    dragged by the bar, double-clicked to maximise, resized from any edge, and
+    minimised from the bar or the taskbar. Anything going wrong while setting this
+    up falls back to the normal (dark) Windows title bar.
+    """
+
+    HEIGHT = 34
+    EDGE = 6
+
+    def __init__(self, app: "App"):
+        import ctypes
+
+        self.app, self.root = app, app.root
+        self.user32 = ctypes.windll.user32
+        self.maximized = False
+        self.normal_geometry = ""
+        self.hwnd = 0
+        self.root.overrideredirect(True)
+
+    # -- building --
+    def build(self, row: int) -> tk.Frame:
+        root = self.root
+        bar = tk.Frame(root, bg=T.root, height=px(self.HEIGHT))
+        bar.grid(row=row, column=0, columnspan=2, sticky="ew")
+        bar.grid_propagate(False)
+        self.bar = bar
+        icon = tk.Label(bar, image=self.app.icon_tiny, bg=T.root)
+        icon.pack(side="left", padx=(px(14), px(8)))
+        title = tk.Label(bar, text=core.APP_NAME, bg=T.root, fg=T.muted, font=F["small_bold"])
+        title.pack(side="left")
+        families = set(tkfont.families(root))
+        glyph_font = next((f for f in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if f in families), None)
+        self.glyph_font = tkfont.Font(root, family=glyph_font, size=7) if glyph_font else None
+        self.buttons = {}
+        for key, command in (("close", self.close), ("max", self.toggle_maximize), ("min", self.minimize)):
+            c = tk.Canvas(bar, width=px(46), height=px(self.HEIGHT), bg=T.root, highlightthickness=0, bd=0)
+            c.pack(side="right")
+            c.bind("<Enter>", lambda e, k=key: self.paint(k, True))
+            c.bind("<Leave>", lambda e, k=key: self.paint(k, False))
+            c.bind("<ButtonRelease-1>", lambda e, cmd=command, w=c: (
+                0 <= e.x <= w.winfo_width() and 0 <= e.y <= w.winfo_height()) and cmd())
+            self.buttons[key] = c
+            self.paint(key, False)
+        for w in (bar, icon, title):
+            w.bind("<ButtonPress-1>", self.start_move)
+            w.bind("<B1-Motion>", self.do_move)
+            w.bind("<Double-Button-1>", lambda e: self.toggle_maximize())
+        root.bind("<Alt-F4>", lambda e: self.close(), add="+")
+        root.after(10, self.install)
+        self.make_grips()
+        return bar
+
+    def paint(self, key: str, hover: bool) -> None:
+        c = self.buttons[key]
+        c.delete("all")
+        bg = ("#c42b1c" if key == "close" else "#1f1f1f") if hover else T.root
+        fg = "#ffffff" if hover else T.muted
+        c.configure(bg=bg)
+        w, h = px(46), px(self.HEIGHT)
+        glyph = "restore" if (key == "max" and self.maximized) else key
+        if self.glyph_font:
+            c.create_text(w / 2, h / 2, text=WIN_GLYPHS[glyph], font=self.glyph_font, fill=fg)
+            return
+        s = px(10)
+        x0, y0 = (w - s) // 2, (h - s) // 2
+        if glyph == "min":
+            c.create_line(x0, h // 2, x0 + s, h // 2, fill=fg)
+        elif glyph == "max":
+            c.create_rectangle(x0, y0, x0 + s, y0 + s, outline=fg)
+        elif glyph == "restore":
+            c.create_rectangle(x0, y0 + 2, x0 + s - 2, y0 + s, outline=fg)
+            c.create_line(x0 + 2, y0 + 2, x0 + 2, y0, x0 + s, y0, x0 + s, y0 + s - 2, x0 + s - 2, y0 + s - 2, fill=fg)
+        else:
+            c.create_line(x0, y0, x0 + s + 1, y0 + s + 1, fill=fg)
+            c.create_line(x0 + s, y0, x0 - 1, y0 + s + 1, fill=fg)
+
+    def install(self) -> None:
+        """Give the borderless window its taskbar button back (and Windows 11 corners)."""
+        try:
+            u = self.user32
+            self.hwnd = u.GetParent(self.root.winfo_id())
+            GWL_STYLE, GWL_EXSTYLE = -16, -20
+            ex = u.GetWindowLongW(self.hwnd, GWL_EXSTYLE)
+            ex = (ex & ~0x00000080) | 0x00040000          # -TOOLWINDOW +APPWINDOW
+            u.SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex)
+            style = u.GetWindowLongW(self.hwnd, GWL_STYLE)
+            u.SetWindowLongW(self.hwnd, GWL_STYLE, style | 0x00020000 | 0x00080000)  # MINIMIZEBOX, SYSMENU
+            _dwm(self.hwnd, 33, 2)                         # DWMWCP_ROUND corners (Windows 11)
+            _dwm(self.hwnd, 34, _colorref("#2a2a2a"))      # border colour
+            self.root.withdraw()
+            self.root.after(10, self.root.deiconify)
+        except Exception as exc:
+            self.app.log(f"! Custom title bar unavailable ({exc}); using the standard one.", "faint")
+
+    def make_grips(self) -> None:
+        e = px(self.EDGE)
+        spec = {"w": dict(x=0, y=0, width=e, relheight=1, cursor="size_we"),
+                "e": dict(relx=1, x=-e, y=0, width=e, relheight=1, cursor="size_we"),
+                "n": dict(x=0, y=0, relwidth=1, height=max(2, e // 2), cursor="size_ns"),
+                "s": dict(x=0, rely=1, y=-e, relwidth=1, height=e, cursor="size_ns"),
+                "nw": dict(x=0, y=0, width=e * 2, height=e * 2, cursor="size_nw_se"),
+                "ne": dict(relx=1, x=-e * 2, y=0, width=e * 2, height=e * 2, cursor="size_ne_sw"),
+                "sw": dict(x=0, rely=1, y=-e * 2, width=e * 2, height=e * 2, cursor="size_ne_sw"),
+                "se": dict(relx=1, x=-e * 2, rely=1, y=-e * 2, width=e * 2, height=e * 2, cursor="size_nw_se")}
+        self.grips = []
+        for edges, opts in spec.items():
+            cursor = opts.pop("cursor")
+            g = tk.Frame(self.root, bg=T.root, cursor=cursor)
+            g.place(**opts)
+            g.bind("<ButtonPress-1>", lambda ev, ed=edges: self.start_resize(ev, ed))
+            g.bind("<B1-Motion>", self.do_resize)
+            self.grips.append(g)
+        self.root.after(50, self.raise_grips)
+
+    def raise_grips(self) -> None:
+        for g in self.grips:
+            if self.maximized:
+                g.lower()
+            else:
+                g.tk.call("raise", g._w)
+
+    # -- moving / resizing --
+    def start_move(self, e) -> None:
+        if self.maximized:  # dragging a maximised window restores it under the pointer
+            w = int(self.normal_geometry.split("x")[0]) if self.normal_geometry else px(1000)
+            ratio = e.x_root / max(1, self.root.winfo_width())
+            self.toggle_maximize()
+            self.root.update_idletasks()
+            x = int(e.x_root - w * ratio)
+            self.root.geometry(f"+{x}+{max(0, e.y_root - px(14))}")
+        self.move = (e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y())
+
+    def do_move(self, e) -> None:
+        if getattr(self, "move", None) and not self.maximized:
+            self.root.geometry(f"+{e.x_root - self.move[0]}+{e.y_root - self.move[1]}")
+
+    def start_resize(self, e, edges: str) -> None:
+        r = self.root
+        self.resize = (edges, e.x_root, e.y_root, r.winfo_x(), r.winfo_y(), r.winfo_width(), r.winfo_height())
+
+    def do_resize(self, e) -> None:
+        if self.maximized or not getattr(self, "resize", None):
+            return
+        edges, x0, y0, x, y, w, h = self.resize
+        dx, dy = e.x_root - x0, e.y_root - y0
+        min_w, min_h = self.root.minsize()
+        if "e" in edges:
+            w = max(min_w, w + dx)
+        if "s" in edges:
+            h = max(min_h, h + dy)
+        if "w" in edges:
+            nw = max(min_w, w - dx)
+            x, w = x + (w - nw), nw
+        if "n" in edges:
+            nh = max(min_h, h - dy)
+            y, h = y + (h - nh), nh
+        self.root.geometry(f"{w}x{h}+{x}+{y}")
+
+    # -- buttons --
+    def monitor_work_area(self) -> tuple[int, int, int, int]:
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class MONITORINFO(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                            ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+            mon = self.user32.MonitorFromWindow(self.hwnd or self.user32.GetParent(self.root.winfo_id()), 2)
+            info = MONITORINFO()
+            info.cbSize = ctypes.sizeof(MONITORINFO)
+            if self.user32.GetMonitorInfoW(mon, ctypes.byref(info)):
+                r = info.rcWork
+                return r.left, r.top, r.right - r.left, r.bottom - r.top
+        except Exception:
+            pass
+        return work_area(self.root)
+
+    def toggle_maximize(self) -> None:
+        if self.maximized:
+            self.maximized = False
+            self.root.geometry(self.normal_geometry)
+        else:
+            self.normal_geometry = self.root.geometry()
+            x, y, w, h = self.monitor_work_area()
+            self.maximized = True
+            self.root.geometry(f"{w}x{h}+{x}+{y}")
+        self.paint("max", False)
+        self.raise_grips()
+
+    def minimize(self) -> None:
+        try:
+            self.user32.ShowWindow(self.hwnd or self.user32.GetParent(self.root.winfo_id()), 6)  # SW_MINIMIZE
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        self.app.on_close()
 
 
 # --------------------------------------------------------------------------
@@ -418,15 +641,16 @@ class DriveItem(Rounded):
         self.app, self.path, self.kind, self.selected = app, path, kind, False
         self.art = tk.Canvas(self, width=px(46), height=px(46), bg=T.bg, highlightthickness=0, bd=0)
         self.art.grid(row=0, column=0, rowspan=2, padx=(0, px(12)))
-        self.name = label(self, name, font=F["bold"])
+        self.name = label(self, App.fit(name, F["bold"], px(168)), font=F["bold"])
         self.name.grid(row=0, column=1, sticky="sw")
         line = tk.Frame(self, bg=T.bg)
         line.grid(row=1, column=1, sticky="nw")
+        self.light = None
         if set_up:
-            dot = Dot(line, T.bg, size=7)
-            dot.configure(fg=T.accent)
-            dot.pack(side="left", padx=(0, px(6)))
-        label(line, sub, fg=T.muted, font=F["small"]).pack(side="left")
+            self.light = StatusLight(line, T.bg, size=6, color=T.accent)
+            self.light.pack(side="left", padx=(0, px(3)))
+            Tooltip(self.light, "Set up for MusicDriveSync")
+        label(line, App.fit(sub, F["small"], px(160)), fg=T.muted, font=F["small"]).pack(side="left")
         self.columnconfigure(1, weight=1)
         self.paint_art()
         for w in [self, self.art, self.name, line] + list(line.winfo_children()):
@@ -446,9 +670,13 @@ class DriveItem(Rounded):
             tile, color = "#173b27", T.accent
         draw_round(c, 0, 0, s, s, px(6), tile, bg)
         if self.kind in ("folder", "shared folder"):
-            icon_folder(c, s / 2, s / 2, s * 0.46, color)
+            draw_icon(c, icon_folder, s / 2, s / 2, s * 0.46, color, tile)
         else:
-            icon_usb(c, s / 2, s / 2, s * 0.5, color, accent=color)
+            draw_icon(c, icon_usb, s / 2, s / 2, s * 0.5, color, tile, accent=color)
+
+    def set_syncing(self, on: bool) -> None:
+        if self.light:
+            self.light.set(T.accent, pulse=on)
 
     def hover(self, on: bool) -> None:
         if not self.selected:
@@ -467,12 +695,17 @@ class Toast:
 
     def __init__(self, app: "App", title: str, body: str = "", color: str = "#2e77d0", seconds: float = 5):
         behind = T.surface if app.log_visible else T.bg  # what the toast floats over
-        self.frame = Rounded(app.main, fill=color, radius=px(8), outer=behind, padx=px(16), pady=px(10))
-        label(self.frame, title, font=F["bold"], fg="#ffffff").pack(anchor="w")
+        self.frame = Rounded(app.main, fill=color, radius=px(8), outer=behind, padx=px(14), pady=px(10))
+        mark = tk.Canvas(self.frame, width=px(22), height=px(22), bg=color, highlightthickness=0, bd=0)
+        mark.pack(side="left", padx=(0, px(10)), anchor="n" if body else "center")
+        draw_icon(mark, icon_check if color == "#2e77d0" else icon_alert, px(11), px(11), px(14), "#ffffff", color)
+        texts = tk.Frame(self.frame, bg=color)
+        texts.pack(side="left")
+        label(texts, title, font=F["bold"], fg="#ffffff").pack(anchor="w")
         if body:
-            label(self.frame, body, font=F["small"], fg="#f2f2f2", wraplength=px(360)).pack(anchor="w")
+            label(texts, body, font=F["small"], fg="#f2f2f2", wraplength=px(360)).pack(anchor="w")
         self.frame.place(relx=0.5, rely=1.0, y=-px(20), anchor="s")
-        for w in [self.frame] + list(self.frame.winfo_children()):
+        for w in [self.frame, mark, texts] + list(texts.winfo_children()):
             w.bind("<Button-1>", lambda e: self.close())
         app.root.after(int(seconds * 1000), self.close)
 
@@ -539,7 +772,7 @@ class Dialog(tk.Toplevel):
         y = parent.winfo_rooty() + max(0, (parent.winfo_height() - h) // 3)
         self.geometry(f"+{max(0, x)}+{max(0, y)}")
         self.deiconify()
-        dark_title_bar(self)
+        dark_title_bar(self, D_BG)
         try:
             self.wait_visibility()
             self.grab_set()
@@ -560,7 +793,7 @@ class ConfirmDialog(Dialog):
             box.pack(fill="both", expand=True)
             lb = tk.Listbox(box, bg=T.raised, fg=T.text, bd=0, highlightthickness=0, selectbackground="#3e3e3e",
                             activestyle="none", height=min(10, len(details)), font=F["small"])
-            sb = ttk.Scrollbar(box, orient="vertical", command=lb.yview)
+            sb = ThinScrollbar(box, command=lb.yview)
             lb.configure(yscrollcommand=sb.set)
             lb.pack(side="left", fill="both", expand=True, padx=px(8), pady=px(4))
             if len(details) > 10:
@@ -758,8 +991,12 @@ class SettingsDialog(Dialog):
         super().__init__(app, "Settings", heading="Settings", width=540)
         s, cfg = app.settings, app.cfg
         self.cfg = cfg
-        tabs = Tabs(self.body, ["This drive", "This computer"])
-        tabs.pack(fill="both", expand=True)
+        self.area = ScrollArea(self.body, D_BG)
+        tabs = Tabs(self.body, ["This drive", "This computer"], page_parent=self.area.inner,
+                    on_select=lambda i: self.area.canvas.yview_moveto(0))
+        tabs.pack(fill="x")
+        self.area.pack(fill="both", expand=True)
+        self.tabs = tabs
         drive_tab, pc_tab = tabs.pages
 
         if cfg:
@@ -812,6 +1049,12 @@ class SettingsDialog(Dialog):
         label(speed, "songs download at once (lower it if YouTube blocks you)", fg=T.muted,
               font=F["small"]).pack(side="left", padx=(px(10), 0))
 
+        self.title_bar = tk.BooleanVar(value=not s.system_title_bar)
+        if IS_WINDOWS:
+            self.field_label(pc_tab, "Window")
+            Toggle(pc_tab, "Use the app's own dark title bar", self.title_bar,
+                   sub="Switch off to use the standard Windows title bar (after restarting the app).").pack(anchor="w")
+
         self.field_label(pc_tab, "Spotify API keys (optional)")
         label(pc_tab, "If syncs stall with a “rate/request limit” message, create your own free keys and "
                       "paste them here.", fg=T.muted, font=F["small"], wraplength=px(500)).pack(fill="x")
@@ -838,13 +1081,24 @@ class SettingsDialog(Dialog):
         PillButton(row, "Browse…", self.pick_cookie, kind="secondary", size="md", bg=D_BG).pack(
             side="left", padx=(px(8), 0))
 
-        if tab == "computer" or not cfg:
-            tabs.select(1)
         self.add_button("Save", self.accept, "primary")
         self.add_button("Cancel", self.cancel)
+        self.fit_to_screen(1 if (tab == "computer" or not cfg) else 0)
+
+    def fit_to_screen(self, start_tab: int) -> None:
+        """Scroll the settings instead of growing past the bottom of small screens."""
+        heights, width = [], 0
+        for i in range(len(self.tabs.pages)):
+            self.tabs.select(i)
+            self.area.inner.update_idletasks()
+            heights.append(self.area.inner.winfo_reqheight())
+            width = max(width, self.area.inner.winfo_reqwidth())
+        self.tabs.select(start_tab)
+        avail = work_area(self.app.root)[3] - px(250)
+        self.area.canvas.configure(height=max(px(240), min(max(heights), avail)), width=width)
 
     def toggle(self, parent, name: str, text: str) -> None:
-        Toggle(parent, text, self.flags[name]).pack(anchor="w", pady=px(4))
+        Toggle(parent, text, self.flags[name]).pack(anchor="w", pady=px(3))
 
     def pick_cookie(self):
         path = filedialog.askopenfilename(parent=self, title="Choose cookies.txt",
@@ -878,6 +1132,7 @@ class SettingsDialog(Dialog):
         s.client_id, s.client_secret = self.cid_box.value().strip(), self.secret.get().strip()
         s.cookie_file = self.cookie_box.value().strip()
         s.auto_sync, s.threads = self.auto_sync.get(), int(self.threads.get() or 4)
+        s.system_title_bar = not self.title_bar.get()
         s.save()
         self.result = True
         self.destroy()
@@ -896,8 +1151,8 @@ class ToolsDialog(Dialog):
                                 ("deno", "Deno", "Gets downloads past YouTube's checks. Strongly recommended.")):
             row = Rounded(self.body, fill=T.raised, radius=px(8), padx=px(14), pady=px(12))
             row.pack(fill="x", pady=(0, px(8)))
-            dot = Dot(row, T.raised, size=10)
-            dot.pack(side="left", padx=(0, px(14)))
+            dot = StatusLight(row, T.raised, size=10)
+            dot.pack(side="left", padx=(0, px(10)))
             texts = tk.Frame(row, bg=T.raised)
             texts.pack(side="left", fill="x", expand=True)
             label(texts, name, font=F["bold"]).pack(fill="x")
@@ -929,7 +1184,7 @@ class ToolsDialog(Dialog):
     def refresh(self):
         for key in self.widgets:
             dot, detail, button, desc = self.widgets[key]
-            dot.configure(fg=T.faint)
+            dot.set(T.muted, pulse=True)
             detail.configure(text="Checking…")
             button.state(["disabled"])
         self.app.check_tools(self.show_status)
@@ -942,7 +1197,7 @@ class ToolsDialog(Dialog):
 
         def set_row(key, found, text, action_text=None, action=None, optional=False):
             dot, detail, button, desc = self.widgets[key]
-            dot.configure(fg=T.accent if found else (T.warn if optional else T.danger))
+            dot.set(T.accent if found else (T.warn if optional else T.danger))
             detail.configure(text=text)
             if action_text:
                 button.configure(text=action_text, command=action,
@@ -999,6 +1254,10 @@ class ToolsDialog(Dialog):
             self.widgets[key][2].state(["disabled"])
         self.write(f"── {title} ──")
         cmd = steps[-1]
+        key = "spotdl" if ("pip" in " ".join(steps[-1]) or "python" in title.lower()) else \
+            "ffmpeg" if "ffmpeg" in title.lower() else "deno"
+        self.widgets[key][0].set(T.info, pulse=True)
+        self.widgets[key][1].configure(text=f"{title}…")
 
         def work():
             return core.run_steps(steps, lambda line: self.app.post(lambda l=line: self.write(l)))
@@ -1132,7 +1391,24 @@ class App:
         self.covers = Covers(self)
         self.icon = tk.PhotoImage(data=ICON_64)
         self.icon_small = tk.PhotoImage(data=ICON_28)
+        self.icon_tiny = self.icon.subsample(3)
+        if Image is not None:
+            try:
+                import base64
+                import io
+
+                img = Image.open(io.BytesIO(base64.b64decode(ICON_64))).convert("RGBA")
+                self.icon_tiny = ImageTk.PhotoImage(img.resize((px(18), px(18)), Image.LANCZOS))
+            except Exception:
+                pass
         root.iconphoto(True, self.icon)
+        self.settings = core.AppSettings.load()
+        self.chrome: Optional[WindowChrome] = None
+        if IS_WINDOWS and not self.settings.system_title_bar and not os.environ.get("MDS_SYSTEM_TITLEBAR"):
+            try:
+                self.chrome = WindowChrome(self)
+            except Exception:
+                self.chrome = None
         root.title(core.APP_NAME)
         x0, y0, work_w, work_h = work_area(root)
         title_bar = px(40)
@@ -1145,7 +1421,6 @@ class App:
         self.banner_h = px(self.BANNER_H) if height >= px(760) else px(172)
 
         self.queue: "queue.Queue[Callable[[], None]]" = queue.Queue()
-        self.settings = core.AppSettings.load()
         self.tools: Optional[core.Tools] = None
         self.tool_status: dict = {}
         self.cfg: Optional[core.DriveConfig] = None
@@ -1166,7 +1441,8 @@ class App:
         self.banner_color = "#235c3c"
 
         self.build()
-        dark_title_bar(root)
+        if not self.chrome:
+            dark_title_bar(root, T.root)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(40, self.drain)
         root.after(100, self.startup)
@@ -1223,21 +1499,25 @@ class App:
     def build(self) -> None:
         r = self.root
         r.columnconfigure(1, weight=1)
-        r.rowconfigure(0, weight=1)
+        r.rowconfigure(1, weight=1)
         gap = px(8)
+        if self.chrome:
+            self.chrome.build(row=0)
+        top_gap = 0 if self.chrome else gap
 
         # ===== Sidebar =====
         side = Rounded(r, fill=T.bg, radius=px(10), outer=T.root, width=px(268))
-        side.grid(row=0, column=0, sticky="nsew", padx=(gap, gap), pady=(gap, 0))
+        side.grid(row=1, column=0, sticky="nsew", padx=(gap, gap), pady=(top_gap, 0))
         side.pack_propagate(False)
 
-        brand = tk.Frame(side, bg=T.bg, padx=px(18), pady=px(16))
-        brand.pack(fill="x")
-        tk.Label(brand, image=self.icon_small, bg=T.bg).pack(side="left", padx=(0, px(10)))
-        label(brand, core.APP_NAME, font=F["h2"]).pack(side="left")
+        if not self.chrome:  # the Windows title bar already shows the name
+            brand = tk.Frame(side, bg=T.bg, padx=px(18), pady=px(16))
+            brand.pack(fill="x")
+            tk.Label(brand, image=self.icon_small, bg=T.bg).pack(side="left", padx=(0, px(10)))
+            label(brand, core.APP_NAME, font=F["h2"]).pack(side="left")
 
         head = tk.Frame(side, bg=T.bg, padx=px(18))
-        head.pack(fill="x", pady=(px(4), px(8)))
+        head.pack(fill="x", pady=(px(18) if self.chrome else px(4), px(8)))
         label(head, "Your drives", font=F["bold"], fg=T.muted).pack(side="left")
         self.btn_browse = PillButton(head, "", self.browse, kind="icon", size="sm", icon=icon_plus)
         self.btn_browse.pack(side="right")
@@ -1248,21 +1528,15 @@ class App:
         self.btn_rescan.pack(side="right", padx=(0, px(4)))
         Tooltip(self.btn_rescan, "Look for drives again")
 
-        bottom = tk.Frame(side, bg=T.bg, padx=px(10), pady=px(12))
+        bottom = tk.Frame(side, bg=T.bg, padx=px(10), pady=px(10))
         bottom.pack(side="bottom", fill="x")
-        tools = tk.Frame(bottom, bg=T.bg, padx=px(10), pady=px(4))
-        tools.pack(fill="x")
-        self.chip_spotdl = SideTool(tools, "spotDL", self.open_tools)
-        self.chip_ffmpeg = SideTool(tools, "FFmpeg", self.open_tools)
-        self.chip_deno = SideTool(tools, "Deno", self.open_tools)
-        for chip in (self.chip_spotdl, self.chip_ffmpeg, self.chip_deno):
-            chip.pack(side="left", padx=(0, px(12)))
-            Tooltip(chip, "Green: ready.  Red: missing (required).  Orange: missing (recommended).  "
-                          "Click for Setup & tools.")
-        PillButton(bottom, "Setup & tools", self.open_tools, kind="nav", icon=icon_download).pack(
-            fill="x", pady=(px(8), 0))
+        self.tools_card = ToolsCard(bottom, self.open_tools)
+        self.tools_card.pack(fill="x")
+        Tooltip(self.tools_card, "spotDL finds and downloads songs, FFmpeg converts them, Deno gets past "
+                                 "YouTube's checks.  Green: ready · Red: missing · Orange: recommended.  "
+                                 "Click for Setup & tools.")
         PillButton(bottom, "Settings", lambda: self.open_settings("computer"), kind="nav",
-                   icon=icon_sliders).pack(fill="x")
+                   icon=icon_sliders).pack(fill="x", pady=(px(6), 0))
 
         self.drive_hint = label(side, "", fg=T.faint, font=F["small"], wraplength=px(220))
         scroll = ScrollArea(side, T.bg)
@@ -1271,7 +1545,7 @@ class App:
 
         # ===== Main panel =====
         main = Rounded(r, fill=T.bg, radius=px(10), outer=T.root)
-        main.grid(row=0, column=1, sticky="nsew", padx=(0, gap), pady=(gap, 0))
+        main.grid(row=1, column=1, sticky="nsew", padx=(0, gap), pady=(top_gap, 0))
         main.columnconfigure(0, weight=1)
         main.rowconfigure(3, weight=1)
         self.main = main
@@ -1289,8 +1563,8 @@ class App:
         self.btn_sync_sel = PillButton(actions, "Sync selected", lambda: self.start_sync(self.selected()),
                                        kind="outline", size="md")
         self.btn_sync_sel.pack(side="left", padx=(px(18), 0))
-        self.auto_chip = PillButton(actions, "Auto-sync", self.interval_menu, kind="chip", size="md",
-                                    icon=icon_sync)
+        self.auto_chip = PillButton(actions, "Next sync in 00:00", self.interval_menu, kind="chip", size="md",
+                                    icon=icon_sync, grow_only=True)
         self.auto_chip.pack(side="left", padx=(px(10), 0))
         Tooltip(self.auto_chip, "Click to change how often this drive syncs by itself. The schedule and the "
                                 "last sync time are saved on the drive.")
@@ -1334,16 +1608,21 @@ class App:
         self.tree.column("#0", width=px(64), minwidth=px(64), stretch=False, anchor="center")
         self.tree.heading("#0", text="")
         self.sort_key, self.sort_reverse = "name", False
-        self.columns = {"name": ("TITLE", 320, "w", True), "tracks": ("SONGS", 90, "e", False),
-                        "removed": ("REMOVED ON SPOTIFY", 170, "e", False), "last": ("SYNCED", 130, "e", False)}
+        self.columns = {"name": ("TITLE", 320, "w", True), "tracks": ("SONGS", 80, "e", False),
+                        "removed": ("REMOVED ON SPOTIFY", 160, "e", False), "last": ("SYNCED", 110, "e", False)}
         for col, (text, width, anchor, stretch) in self.columns.items():
             self.tree.heading(col, text=text, anchor=anchor, command=lambda c=col: self.sort_by(c))
-            self.tree.column(col, width=px(width), anchor=anchor, stretch=stretch, minwidth=px(70))
+            self.tree.column(col, width=px(width), anchor=anchor, stretch=stretch, minwidth=px(40))
+        self.tree.bind("<Configure>", lambda e: self.fit_columns(e.width), add="+")
         self.tree.tag_configure("hover", background=T.surface2)
-        sb = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        self.tree.tag_configure("pending", foreground=T.text)
+        sb = ThinScrollbar(table, command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
+        # A hairline under the column titles, like Spotify's track list
+        self.head_line = tk.Frame(self.tree, bg="#2a2a2a", height=1)
+        self.tree.bind("<Configure>", lambda e: self.place_head_line(), add="+")
         self.tree.bind("<<TreeviewSelect>>", lambda e: (self.set_hover_row(""), self.update_buttons()))
         self.tree.bind("<Double-1>", lambda e: self.open_selected())
         self.tree.bind("<Button-3>", self.context_menu)
@@ -1351,7 +1630,13 @@ class App:
         self.tree.bind("<Delete>", lambda e: self.remove_selected())
         self.tree.bind("<Motion>", self.on_row_hover)
         self.tree.bind("<Leave>", lambda e: self.set_hover_row(""))
-        self.empty = tk.Label(table, bg=T.bg, fg=T.muted, font=F["body"], justify="center")
+        self.empty = tk.Frame(table, bg=T.bg)
+        self.empty_title = tk.Label(self.empty, bg=T.bg, fg=T.text, font=F["h2"], justify="center")
+        self.empty_title.pack()
+        self.empty_text = tk.Label(self.empty, bg=T.bg, fg=T.muted, font=F["body"], justify="center")
+        self.empty_text.pack(pady=(px(8), 0))
+        self.empty_button = PillButton(self.empty, "Add playlist", self.add_playlist, kind="primary", size="md",
+                                       icon=icon_plus)
         split.add(table, minsize=px(150), stretch="always")
 
         log_card = Rounded(split, fill=T.surface, radius=px(8), outer=T.bg)
@@ -1364,7 +1649,7 @@ class App:
         self.text = tk.Text(logbox, bg=T.surface, fg=T.text, bd=0, highlightthickness=0, wrap="word",
                             font=F["mono"], padx=px(10), pady=px(4), state="disabled",
                             insertbackground=T.text, selectbackground="#3e3e3e", height=6)
-        lsb = ttk.Scrollbar(logbox, orient="vertical", command=self.text.yview, style="Log.Vertical.TScrollbar")
+        lsb = ThinScrollbar(logbox, command=self.text.yview)
         self.text.configure(yscrollcommand=lsb.set)
         self.text.pack(side="left", fill="both", expand=True)
         lsb.pack(side="right", fill="y")
@@ -1372,11 +1657,12 @@ class App:
                            ("faint", T.faint)):
             self.text.tag_configure(tag, foreground=color)
         self.text.tag_configure("header", foreground=T.text, font=F["small_bold"], spacing1=px(8))
+        self.text.tag_configure("time", foreground="#5a5a5a")
         self.split, self.log_card, self.log_visible = split, log_card, False
 
         # ===== Bottom bar (like Spotify's player bar) =====
         bar = tk.Frame(r, bg=T.root, padx=px(16), pady=px(12))
-        bar.grid(row=1, column=0, columnspan=2, sticky="ew")
+        bar.grid(row=2, column=0, columnspan=2, sticky="ew")
         bar.columnconfigure(0, weight=3, uniform="bar")
         bar.columnconfigure(1, weight=4, uniform="bar")
         bar.columnconfigure(2, weight=3, uniform="bar")
@@ -1404,6 +1690,13 @@ class App:
         right.grid(row=0, column=2, sticky="e")
         self.btn_log = PillButton(right, "Show activity", self.toggle_log, kind="ghost", size="sm")
         self.btn_log.pack(side="right")
+        state = tk.Frame(right, bg=T.root)
+        state.pack(side="right", padx=(0, px(14)))
+        self.state_light = StatusLight(state, T.root, size=9)
+        self.state_light.pack(side="left", padx=(0, px(4)))
+        self.state_text = label(state, "", fg=T.muted, font=F["small_bold"])
+        self.state_text.pack(side="left")
+        self.state_tip = Tooltip(state, "")
 
         r.bind("<Control-n>", lambda e: self.add_playlist())
         r.bind("<Control-f>", lambda e: (self.search.focus_set(), "break")[1])
@@ -1433,7 +1726,8 @@ class App:
         else:
             draw_round(c, ax, ay, art_size, art_size, px(6), blend(top, "#000000", 0.35),
                        blend(top, T.bg, (ay / h) ** 0.9))
-            icon_usb(c, ax + art_size / 2, ay + art_size / 2, art_size * 0.42, T.accent, accent=T.accent)
+            draw_icon(c, icon_usb, ax + art_size / 2, ay + art_size / 2, art_size * 0.42, T.accent,
+                      blend(top, "#000000", 0.35), accent=T.accent)
         tx = ax + art_size + px(22)
         max_w = w - tx - px(24)
         if not cfg:
@@ -1490,6 +1784,8 @@ class App:
         self.text.configure(state="normal")
         if tag == "header":
             text = text.upper()
+        else:
+            self.text.insert("end", datetime.now().strftime("%H:%M  "), "time")
         self.text.insert("end", text + "\n", tag)
         lines = int(self.text.index("end-1c").split(".")[0])
         if lines > 3000:
@@ -1509,21 +1805,25 @@ class App:
         if on == self.log_visible:
             return
         if on:
-            self.split.add(self.log_card, minsize=px(90), stretch="always")
-            self.root.after(50, lambda: self.split.sash_place(0, 0, max(px(170),
-                                                                      int(self.split.winfo_height() * 0.6))))
+            self.split.add(self.log_card, minsize=px(120), stretch="always")
+            for delay in (50, 400):  # once now, once after the window has settled
+                self.root.after(delay, self.place_sash)
         else:
             self.split.forget(self.log_card)
         self.log_visible = on
         self.btn_log.configure(text="Hide activity" if on else "Show activity", kind="chip" if on else "ghost")
 
+    def place_sash(self) -> None:
+        if self.log_visible:
+            h = self.split.winfo_height()
+            self.split.sash_place(0, 0, max(px(150), min(int(h * 0.6), h - px(140))))
+
     def set_status(self, text: str) -> None:
         self.status.configure(text=text)
 
     def set_detail(self, text: str) -> None:
-        if len(text) > 52:
-            text = text[:50] + "…"
-        self.detail.configure(text=text)
+        room = max(px(140), int(self.root.winfo_width() * 0.3) - px(80))
+        self.detail.configure(text=self.fit(text, F["small"], room))
 
     def set_progress(self, index: int, count: int, done: int, total: int) -> None:
         within = (done / total) if total else 0.0
@@ -1580,6 +1880,7 @@ class App:
             self.busy = True
             self.update_buttons()
             self.update_auto_chip()
+            self.update_state_light()
             pl = self.cfg.playlists[1 % len(self.cfg.playlists)]
             self.now_syncing(1, 4, pl)
             self.set_progress(1, 4, 37, 118)
@@ -1592,6 +1893,9 @@ class App:
             Toast(self, "Auto-sync finished", "12 new songs · 4 playlists")
 
     def check_tools(self, callback: Optional[Callable[[dict], None]] = None) -> None:
+        if not self.tool_status:
+            self.tools_card.checking()
+
         def work():
             cmd, version = core.find_spotdl()
             return {"spotdl": cmd, "spotdl_version": version,
@@ -1604,10 +1908,9 @@ class App:
             self.tool_status = status
             self.tools = (core.Tools(status["spotdl"], status["spotdl_version"], status["ffmpeg"])
                           if status["spotdl"] and status["ffmpeg"] else None)
-            self.chip_spotdl.set("spotDL", T.accent if status["spotdl"] else T.danger)
-            self.chip_ffmpeg.set("FFmpeg", T.accent if status["ffmpeg"] else T.danger)
-            self.chip_deno.set("Deno", T.accent if status["deno"] else T.warn)
+            self.tools_card.show(status)
             self.update_buttons()
+            self.update_state_light()
             if callback:
                 callback(status)
 
@@ -1666,7 +1969,7 @@ class App:
         for d in self.drives:
             kind_name = {"removable": "USB drive", "fixed": "Disk", "network": "Network drive",
                          "volume": "Volume", "mount": "Drive"}.get(d.kind, d.kind.capitalize())
-            sub = f"{kind_name} · {core.human_size(d.free)} free" if d.total else kind_name
+            sub = f"{kind_name} · {core.human_size(d.free)} free" if (d.total and d.free) else kind_name
             entries.append((Path(d.path), self.drive_name(Path(d.path)), sub,
                             "folder" if d.kind == "shared folder" else d.kind, d.has_config))
         for p in self.custom_roots:
@@ -1885,17 +2188,15 @@ class App:
     def refresh_playlists(self) -> None:
         self.tree.delete(*self.tree.get_children())
         self.hover_row = ""
-        for col, (text, *_rest) in self.columns.items():
-            arrow = (" ↓" if self.sort_reverse else " ↑") if col == self.sort_key else ""
-            self.tree.heading(col, text=text + arrow)
+        self.refresh_headings()
         cfg = self.cfg
         self.total_songs = 0
         if not cfg:
             self.count_label.configure(text="")
-            self.show_empty("No drive selected\n\n" + (
+            self.show_empty("No drive selected", (
                 "On a Chromebook, open the Files app, right-click your USB drive\n"
                 "and choose “Share with Linux”. It then appears on the left."
-                if core.IS_CHROMEOS else "Plug in a USB drive, SD card or MP3 player and pick it on the left."))
+                if core.IS_CHROMEOS else "Plug in a USB drive, SD card or MP3 player\nand pick it on the left."))
             self.update_buttons()
             self.draw_banner()
             self.refresh_idle_status()
@@ -1922,12 +2223,71 @@ class App:
         if rows:
             self.empty.place_forget()
         elif n:
-            self.show_empty("No playlists match your search.")
+            self.show_empty("No matches", f"No playlist matches “{self.search_text()}”.")
         else:
-            self.show_empty("Let's add your first playlist\n\nClick “Add playlist” and paste a Spotify playlist link.")
+            self.show_empty("Add your first playlist", "Paste a Spotify playlist link and its songs\n"
+                                                       "download to this drive.", button=True)
         self.update_buttons()
         self.draw_banner()
         self.refresh_idle_status()
+
+    def fit_columns(self, width: int) -> None:
+        """Keep every column visible: narrow windows get a shorter title for, then drop,
+        the "removed" column, and the playlist name takes whatever is left."""
+        avail = width - (px(64) if self.covers.enabled else 0) - px(4)
+        removed = px(160) if avail >= px(640) else px(96) if avail >= px(480) else 0
+        title = "REMOVED ON SPOTIFY" if removed >= px(160) else "REMOVED"
+        if self.columns["removed"][0] != title:
+            self.columns["removed"] = (title,) + self.columns["removed"][1:]
+            self.refresh_headings()
+        shown = ("name", "tracks", "removed", "last") if removed else ("name", "tracks", "last")
+        if tuple(self.tree.cget("displaycolumns")) != shown:
+            self.tree.configure(displaycolumns=shown)
+        fixed = {"tracks": px(80), "removed": removed, "last": px(110)}
+        for col, w in fixed.items():
+            if w:
+                self.tree.column(col, width=w)
+        self.tree.column("name", width=max(px(120), avail - sum(fixed.values())))
+
+    def refresh_headings(self) -> None:
+        for col, (text, *_rest) in self.columns.items():
+            arrow = (" ↓" if self.sort_reverse else " ↑") if col == self.sort_key else ""
+            self.tree.heading(col, text=text + arrow)
+
+    def place_head_line(self) -> None:
+        """Find where the column titles end and draw the hairline there."""
+        y = 0
+        for y in range(2, px(60)):
+            if self.tree.identify_region(px(80), y) != "heading":
+                break
+        self.head_line.place(x=px(8), y=y - 1, relwidth=1, width=-px(16))
+
+    def update_state_light(self) -> None:
+        """The light at the bottom right: what the app is doing right now."""
+        cfg = self.cfg
+        if self.busy:
+            state = (T.accent, True, "Auto-syncing" if self.automatic else "Syncing", "Songs are downloading.")
+        elif not self.tool_status:
+            state = (T.muted, True, "Starting", "Checking spotDL and FFmpeg…")
+        elif not self.tools:
+            state = (T.danger, False, "Setup needed", "spotDL or FFmpeg is missing. Open Setup & tools.")
+        elif not cfg:
+            state = (T.faint, False, "No drive", "Pick a drive or folder on the left.")
+        elif cfg.last_result == "problems":
+            state = (T.warn, False, "Check activity", "The last sync couldn't download every song.")
+        elif cfg.sync_every > 0 and cfg.playlists:
+            state = (T.accent, False, "Auto-sync on",
+                     f"Syncs {core.human_interval(cfg.sync_every).lower()} while this window is open.")
+        else:
+            state = (T.faint, False, "Auto-sync off", "Sync by hand with the green button.")
+        color, pulse, text, tip = state
+        self.state_light.set(color, pulse=pulse)
+        if self.state_text.cget("text") != text:
+            self.state_text.configure(text=text)
+        self.state_tip.text = tip
+        item = self.drive_items.get(cfg.root) if cfg else None
+        for path, drive_item in self.drive_items.items():
+            drive_item.set_syncing(self.busy and drive_item is item)
 
     def refresh_thumbs(self) -> None:
         if not self.cfg or not self.covers.enabled:
@@ -1960,9 +2320,14 @@ class App:
                                + ("automatically (Drive settings)." if policy == "delete"
                                   else "after you confirm a list of them."))
 
-    def show_empty(self, text: str) -> None:
-        self.empty.configure(text=text)
-        self.empty.place(relx=0.5, rely=0.45, anchor="center")
+    def show_empty(self, title: str, text: str = "", button: bool = False) -> None:
+        self.empty_title.configure(text=title)
+        self.empty_text.configure(text=text)
+        if button:
+            self.empty_button.pack(pady=(px(18), 0))
+        else:
+            self.empty_button.pack_forget()
+        self.empty.place(relx=0.5, rely=0.5, anchor="center")
 
     def selected(self) -> list[core.Playlist]:
         if not self.cfg:
@@ -2015,6 +2380,7 @@ class App:
             self.set_status(self.drive_name(self.cfg.root))
             self.set_detail("Ready to sync")
         self.root.title(core.APP_NAME)
+        self.update_state_light()
 
     def playlist_menu_items(self, playlist: core.Playlist) -> list:
         busy = self.busy
@@ -2137,6 +2503,7 @@ class App:
         self.sync_ui = GuiUI(self)
         self.update_buttons()
         self.update_auto_chip()
+        self.update_state_light()
         self.progress.configure(mode="determinate", value=0)
         self.set_status("Auto-sync" if automatic else "Syncing")
         self.set_detail("Starting…")
@@ -2156,6 +2523,7 @@ class App:
         self.progress.configure(value=0 if cancelled else 100)
         self.refresh_playlists()
         self.update_auto_chip()
+        self.update_state_light()
         songs = f"{self.new_songs} new song{'s' if self.new_songs != 1 else ''}"
         lists = f"{self.sync_count} playlist{'s' if self.sync_count != 1 else ''}"
         self.now_art.configure(image=self.icon_small)
@@ -2213,21 +2581,93 @@ class App:
         self.root.destroy()
 
 
-class SideTool(tk.Frame):
-    """Status of a helper tool in the sidebar: dot + name."""
+class ToolsCard(Rounded):
+    """Sidebar card: one status light for "ready to sync" plus a light per helper tool."""
 
-    def __init__(self, parent, text: str, on_click):
-        super().__init__(parent, bg=parent.cget("bg"), cursor="hand2")
-        self.dot = Dot(self, parent.cget("bg"), size=8)
-        self.dot.pack(side="left", padx=(0, px(6)))
-        self.text = tk.Label(self, text=text, bg=parent.cget("bg"), fg=T.muted, font=F["small"])
-        self.text.pack(side="left")
-        for w in (self, self.dot, self.text):
-            w.bind("<Button-1>", lambda e: on_click())
+    def __init__(self, parent, on_click):
+        super().__init__(parent, fill=T.surface, radius=px(8), padx=px(10), pady=px(10), cursor="hand2")
+        top = tk.Frame(self, bg=T.surface)
+        top.pack(fill="x")
+        self.light = StatusLight(top, T.surface, size=10)
+        self.light.pack(side="left", padx=(0, px(6)), pady=(px(2), 0) if IS_WINDOWS else 0)
+        texts = tk.Frame(top, bg=T.surface)
+        texts.pack(side="left", fill="x", expand=True)
+        self.title = label(texts, "Checking tools…", font=F["bold"])
+        self.title.pack(anchor="w")
+        self.sub = label(texts, "spotDL, FFmpeg and Deno", fg=T.muted, font=F["small"])
+        self.sub.pack(anchor="w")
+        self.chev = tk.Canvas(top, width=px(16), height=px(16), bg=T.surface, highlightthickness=0, bd=0)
+        self.chev.pack(side="right")
+        row = tk.Frame(self, bg=T.surface)
+        row.pack(fill="x", pady=(px(8), 0))
+        self.items = {}
+        nudge = (px(2), 0) if IS_WINDOWS else (0, 0)  # Segoe UI sits low in its line box
+        for key, name in (("spotdl", "spotDL"), ("ffmpeg", "FFmpeg"), ("deno", "Deno")):
+            cell = Rounded(row, fill=T.raised, radius=px(10), outer=T.surface, padx=px(6), pady=px(3))
+            cell.pack(side="left", padx=(0, px(4)))
+            inner = tk.Frame(cell, bg=T.raised)
+            inner.pack()
+            light = StatusLight(inner, T.raised, size=7, glow=False)
+            light.pack(side="left", pady=nudge)
+            text = label(inner, name, fg=T.muted, font=F["small"])
+            text.pack(side="left", padx=(px(4), px(1)))
+            self.items[key] = (light, text)
+        self.paint_chevron()
+        self.all = [self, top, texts, self.title, self.sub, self.chev, row, self.light]
+        for cell_light, cell_text in self.items.values():
+            self.all += [cell_light, cell_text, cell_light.master, cell_light.master.master]
+        for w in self.all:
+            w.bind("<Button-1>", lambda e: on_click(), add="+")
+            w.bind("<Enter>", lambda e: self.hover(True), add="+")
+            w.bind("<Leave>", lambda e: self.hover(False), add="+")
+        self.checking()
 
-    def set(self, text: str, color: str) -> None:
-        self.dot.configure(fg=color)
-        self.text.configure(text=text, fg=T.text if color == T.accent else T.muted)
+    def paint_chevron(self) -> None:
+        self.chev.delete("all")
+        s = px(16)
+        # a right-pointing chevron: rotate the down chevron by drawing it directly
+        draw_icon(self.chev, _chevron_right, s / 2, s / 2, px(10), T.muted, self.fill)
+
+    def hover(self, on: bool) -> None:
+        self.set_fill(T.surface2 if on else T.surface)
+        for light, _ in self.items.values():
+            light.master.master.outer = self.fill  # pill corners follow the card colour
+            light.master.master._paint_masks()
+        self.paint_chevron()
+
+    def checking(self) -> None:
+        self.light.set(T.muted, pulse=True)
+        self.title.configure(text="Checking tools…")
+        self.sub.configure(text="spotDL, FFmpeg and Deno")
+        for light, _ in self.items.values():
+            light.set(T.faint)
+
+    def show(self, status: dict) -> None:
+        colors = {"spotdl": T.accent if status.get("spotdl") else T.danger,
+                  "ffmpeg": T.accent if status.get("ffmpeg") else T.danger,
+                  "deno": T.accent if status.get("deno") else T.warn}
+        for key, (light, text) in self.items.items():
+            light.set(colors[key])
+            text.configure(fg=T.text if colors[key] == T.accent else T.muted)
+        missing = [n for k, n in (("spotdl", "spotDL"), ("ffmpeg", "FFmpeg")) if not status.get(k)]
+        if missing:
+            self.light.set(T.danger)
+            self.title.configure(text="Setup needed")
+            self.sub.configure(text=f"Install {' and '.join(missing)}")
+        elif not status.get("deno"):
+            self.light.set(T.warn)
+            self.title.configure(text="Ready to sync")
+            self.sub.configure(text="Deno recommended")
+        else:
+            self.light.set(T.accent)
+            self.title.configure(text="Ready to sync")
+            self.sub.configure(text=f"spotDL {status.get('spotdl_version') or ''}".strip())
+
+
+def _chevron_right(c, cx, cy, s, color):
+    w = max(2, s // 6)
+    c.create_line(cx - s * 0.15, cy - s * 0.35, cx + s * 0.2, cy, cx - s * 0.15, cy + s * 0.35,
+                  fill=color, width=w, capstyle="round", joinstyle="round")
 
 
 def run_gui(path: Optional[str] = None, smoke_test: Optional[float] = None) -> int:
