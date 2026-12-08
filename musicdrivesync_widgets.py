@@ -228,10 +228,13 @@ def icon_dots(c, cx, cy, s, color):
 
 
 def icon_search(c, cx, cy, s, color):
-    w = max(2, s // 8)
-    r = s * 0.32
-    c.create_oval(cx - r - s * 0.08, cy - r - s * 0.08, cx + r - s * 0.08, cy + r - s * 0.08, outline=color, width=w)
-    c.create_line(cx + s * 0.16, cy + s * 0.16, cx + s * 0.45, cy + s * 0.45, fill=color, width=w, capstyle="round")
+    w = max(1.6, s / 8)
+    r = s * 0.3
+    ox, oy = cx - s * 0.1, cy - s * 0.1          # lens centre, up and to the left
+    c.create_oval(ox - r, oy - r, ox + r, oy + r, outline=color, width=w)
+    k = 0.7071
+    c.create_line(ox + (r + w * 0.3) * k, oy + (r + w * 0.3) * k, cx + s * 0.42, cy + s * 0.42,
+                  fill=color, width=w * 1.15, capstyle="round")
 
 
 def icon_folder(c, cx, cy, s, color):
@@ -275,6 +278,12 @@ def icon_usb(c, cx, cy, s, color, accent=None):
     c.create_rectangle(cx - s * 0.12, cy - s * 0.42, cx - s * 0.04, cy - s * 0.3, fill="#121212", outline="")
     c.create_rectangle(cx + s * 0.04, cy - s * 0.42, cx + s * 0.12, cy - s * 0.3, fill="#121212", outline="")
     c.create_rectangle(cx - s * 0.32, cy - s * 0.2, cx + s * 0.32, cy + s * 0.5, fill=accent, outline="")
+
+
+def icon_eject(c, cx, cy, s, color):
+    c.create_polygon(cx - s * 0.42, cy + s * 0.08, cx, cy - s * 0.4, cx + s * 0.42, cy + s * 0.08,
+                     fill=color, outline=color)
+    c.create_rectangle(cx - s * 0.42, cy + s * 0.24, cx + s * 0.42, cy + s * 0.4, fill=color, outline=color)
 
 
 def icon_check(c, cx, cy, s, color):
@@ -1029,21 +1038,33 @@ class InputBox(Rounded):
         super().__init__(parent, fill=fill, radius=radius if radius is not None else px(6))
         self.var = textvariable or tk.StringVar()
         self.placeholder = placeholder
+        self.icon, self.icon_canvas = icon, None
+        # The rounded corners are painted over the frame, so keep content clear of them.
+        edge = max(px(12), self.radius - px(4))
         if icon:
-            c = tk.Canvas(self, width=px(30), height=px(34), bg=fill, highlightthickness=0, bd=0)
-            c.pack(side="left", padx=(px(6), 0))
-            draw_icon(c, icon, px(16), px(17), px(14), T.muted, fill)
+            c = tk.Canvas(self, width=px(22), height=px(34), bg=fill, highlightthickness=0, bd=0)
+            c.pack(side="left", padx=(edge, 0))
             self.icon_canvas = c
+            self._paint_icon()
         self.entry = tk.Entry(self, textvariable=self.var, show=show, bg=fill, fg=T.text, relief="flat",
                               insertbackground=T.text, highlightthickness=0, bd=0, font=F.get("body"),
                               width=width, selectbackground="#3e6e4e", selectforeground=T.text)
-        self.entry.pack(side="left", fill="x", expand=True, padx=(px(4) if icon else px(12), px(12)), pady=px(8))
+        self.entry.pack(side="left", fill="x", expand=True, padx=(px(8) if icon else edge, edge), pady=px(8))
         if placeholder:
             self.entry.bind("<FocusIn>", lambda e: self._ph(False), add="+")
             self.entry.bind("<FocusOut>", lambda e: self._ph(True), add="+")
             self._ph(True)
         self.entry.bind("<FocusIn>", lambda e: self.set_fill(T.raised_hover), add="+")
         self.entry.bind("<FocusOut>", lambda e: self.set_fill(T.raised), add="+")
+
+    def _paint_icon(self) -> None:
+        if self.icon_canvas is not None:
+            self.icon_canvas.delete("all")
+            draw_icon(self.icon_canvas, self.icon, px(11), px(17), px(15), T.muted, self.fill)
+
+    def set_fill(self, fill: str) -> None:
+        super().set_fill(fill)
+        self._paint_icon()
 
     def _ph(self, show: bool) -> None:
         # The flag is set before the text changes so variable traces see value() == "".

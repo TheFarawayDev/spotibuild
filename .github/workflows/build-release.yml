@@ -81,7 +81,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: python -m pip install pillow
+      - run: python -m pip install pillow mutagen
       - name: Engine tests (sync, settings, clean-up, covers, Chromebook drives)
         run: python tests/test_engine.py
       - name: Command-line tests

@@ -56,7 +56,8 @@ def main(root: Path) -> None:
         "app": "MusicDriveSync", "config_version": 1, "music_dir": "Music", "audio_format": "mp3",
         "output_template": "{artists} - {title}.{output-ext}", "extra_spotdl_args": [],
         "last_synced": (datetime.now() - timedelta(minutes=2, seconds=13)).strftime("%Y-%m-%dT%H:%M:%S"),
-        "last_result": "ok", "sync_every": 5,
+        "last_result": "ok", "sync_every": 5, "device": "mp3player", "player_order": True, "small_art": True,
+        "bitrate": "320k", "lyrics": True,
         "playlists": playlists}, indent=2))
 
 

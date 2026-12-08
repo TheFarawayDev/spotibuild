@@ -29,7 +29,7 @@ from musicdrivesync_icon import ICON_28, ICON_64
 from musicdrivesync_widgets import (F, T, Dropdown, InputBox, PillButton, ProgressLine, RadioGroup,
                                     Rounded, StatusLight, Tabs, ThinScrollbar, Toggle, blend, draw_icon,
                                     draw_round, icon_alert, icon_check, icon_dots,
-                                    icon_folder, icon_open, icon_plus, icon_search,
+                                    icon_eject, icon_folder, icon_open, icon_plus, icon_search,
                                     icon_sliders, icon_stop, icon_sync, icon_usb, popup_menu, px)
 
 IS_WINDOWS = core.IS_WINDOWS
@@ -839,17 +839,39 @@ class DriveSetupDialog(Dialog):
         InputBox(self.body, self.folder, width=36).pack(fill="x")
         label(self.body, "Leave empty to put playlist folders at the top of the drive.",
               fg=T.faint, font=F["small"]).pack(fill="x", pady=(px(6), 0))
+        self.field_label(self.body, "What is this drive for?")
+        name = app.drive_name(root).lower()
+        guess = "mp3player" if any(k in name for k in ("agptek", "mp3", "player", "walkman")) else "generic"
+        self.device_names = {key: title for key, (title, _) in core.DEVICES.items()}
+        self.device = tk.StringVar(value=self.device_names[guess])
+        Dropdown(self.body, self.device, list(self.device_names.values()), width=260,
+                 command=self.device_changed).pack(anchor="w")
+        self.device_note = label(self.body, "", fg=T.faint, font=F["small"], wraplength=px(420))
+        self.device_note.pack(fill="x", pady=(px(6), 0))
         self.field_label(self.body, "Audio format")
         self.fmt = tk.StringVar(value="mp3")
         Dropdown(self.body, self.fmt, core.AUDIO_FORMATS, width=120).pack(anchor="w")
         label(self.body, "MP3 plays on almost every device. M4A and Opus sound better at the same size.",
               fg=T.faint, font=F["small"]).pack(fill="x", pady=(px(6), 0))
+        self.device_changed()
         self.add_button("Set up drive", self.accept, "primary").focus_set()
         self.add_button("Cancel", self.cancel)
         self.bind("<Return>", lambda e: self.accept())
 
+    def device_key(self) -> str:
+        return next((k for k, t in self.device_names.items() if t == self.device.get()), "generic")
+
+    def device_changed(self):
+        key = self.device_key()
+        self.fmt.set(core.DEVICES[key][1].get("audio_format", self.fmt.get()))
+        self.device_note.configure(text={
+            "mp3player": "Sets up MP3 at 320 kbps, songs in playlist order, lyrics and small album art "
+                         "the player's screen can show.",
+            "car": "Sets up MP3, simple file names, songs in playlist order and small album art.",
+        }.get(key, "Works with phones, computers and most players."))
+
     def accept(self):
-        self.result = (self.folder.get(), self.fmt.get())
+        self.result = (self.folder.get(), self.fmt.get(), self.device_key())
         self.destroy()
 
 
@@ -1002,6 +1024,15 @@ class SettingsDialog(Dialog):
         if cfg:
             label(drive_tab, f"Saved on {cfg.root}, so these travel with the drive.", fg=T.faint,
                   font=F["small"]).pack(fill="x")
+            self.field_label(drive_tab, "Device")
+            self.device_names = {key: title for key, (title, _) in core.DEVICES.items()}
+            self.device = tk.StringVar(value=self.device_names.get(cfg.device, self.device_names["generic"]))
+            dev_row = tk.Frame(drive_tab, bg=D_BG)
+            dev_row.pack(fill="x")
+            Dropdown(dev_row, self.device, list(self.device_names.values()), width=260,
+                     command=self.device_changed).pack(side="left")
+            self.device_note = label(dev_row, "", fg=T.faint, font=F["small"], wraplength=px(240))
+            self.device_note.pack(side="left", padx=(px(12), 0))
             row = tk.Frame(drive_tab, bg=D_BG)
             row.pack(fill="x")
             self.fmt = tk.StringVar(value=cfg.audio_format)
@@ -1024,6 +1055,14 @@ class SettingsDialog(Dialog):
             self.removed = tk.StringVar(value=cfg.removed_songs)
             RadioGroup(drive_tab, self.removed, list(core.REMOVED_POLICIES.items())).pack(anchor="w")
 
+            self.field_label(drive_tab, "MP3 player & car stereo")
+            self.toggle(drive_tab, "player_order", "Play songs in playlist order",
+                        "Players like AGPTEK play a folder in copy order; this re-orders the files after each sync.")
+            self.toggle(drive_tab, "small_art", "Album art the player's screen can show",
+                        "Shrinks the cover inside each song to a small standard JPEG.")
+            self.fs_note = label(drive_tab, "", fg=T.warn, font=F["small"], wraplength=px(480))
+            self.fs_note.pack(fill="x")
+
             self.field_label(drive_tab, "Cover art  ·  album art is always built into every song")
             self.toggle(drive_tab, "save_cover", "Save each playlist's cover as folder.jpg")
             self.toggle(drive_tab, "playlist_album", "Show each playlist as one album with its cover")
@@ -1033,6 +1072,7 @@ class SettingsDialog(Dialog):
             self.toggle(drive_tab, "simple_names", "Simple file names (A–Z, 0–9) for older players")
             self.toggle(drive_tab, "lyrics", "Save synced lyrics (.lrc) when available")
             self.toggle(drive_tab, "skip_explicit", "Skip explicit songs")
+            self.device_changed(apply=False)
         else:
             label(drive_tab, "Choose a drive first; its settings are stored on the drive itself.",
                   fg=T.muted, wraplength=px(460)).pack(fill="x", pady=px(20))
@@ -1097,8 +1137,30 @@ class SettingsDialog(Dialog):
         avail = work_area(self.app.root)[3] - px(250)
         self.area.canvas.configure(height=max(px(240), min(max(heights), avail)), width=width)
 
-    def toggle(self, parent, name: str, text: str) -> None:
-        Toggle(parent, text, self.flags[name]).pack(anchor="w", pady=px(3))
+    def toggle(self, parent, name: str, text: str, sub: str = "") -> None:
+        Toggle(parent, text, self.flags[name], sub=sub).pack(anchor="w", pady=px(3))
+
+    def device_key(self) -> str:
+        return next((k for k, t in self.device_names.items() if t == self.device.get()), "generic")
+
+    def device_changed(self, apply: bool = True) -> None:
+        """Choosing a device fills in the settings that suit it (you can still change them)."""
+        key = self.device_key()
+        if apply:
+            for name, value in core.DEVICES[key][1].items():
+                if name == "audio_format":
+                    if self.fmt.get() not in core.PLAYER_FORMATS:  # FLAC/WAV already play fine
+                        self.fmt.set(value)
+                elif name == "bitrate":
+                    if self.fmt.get() == "mp3":
+                        self.bitrate.set(value)
+                elif name in self.flags:
+                    self.flags[name].set(value)
+        self.device_note.configure(text="Recommended settings filled in below." if apply and key != "generic"
+                                   else "")
+        fs = self.app.filesystem(self.cfg.root)
+        probe = core.DriveConfig(root=self.cfg.root, device=key)
+        self.fs_note.configure(text=core.filesystem_advice(fs, probe))
 
     def pick_cookie(self):
         path = filedialog.askopenfilename(parent=self, title="Choose cookies.txt",
@@ -1119,6 +1181,7 @@ class SettingsDialog(Dialog):
                                      ok_text="Change it").show():
                     return
             cfg.audio_format, cfg.bitrate, cfg.naming = self.fmt.get(), self.bitrate.get(), naming
+            cfg.device = self.device_key()
             cfg.removed_songs = self.removed.get()
             cfg.sync_every = next((m for m in core.SYNC_INTERVALS if core.human_interval(m) == self.every.get()),
                                   cfg.sync_every)
@@ -1421,6 +1484,7 @@ class App:
         self.banner_h = px(self.BANNER_H) if height >= px(760) else px(172)
 
         self.queue: "queue.Queue[Callable[[], None]]" = queue.Queue()
+        self.fs_cache: dict[str, str] = {}
         self.tools: Optional[core.Tools] = None
         self.tool_status: dict = {}
         self.cfg: Optional[core.DriveConfig] = None
@@ -1580,6 +1644,9 @@ class App:
                                          kind="icon", size="lg", icon=icon_open)
         self.btn_open_drive.pack(side="right", padx=(0, px(4)))
         Tooltip(self.btn_open_drive, "Open the music folder")
+        self.btn_eject = PillButton(actions, "", self.eject, kind="icon", size="lg", icon=icon_eject)
+        self.btn_eject.pack(side="right", padx=(0, px(4)))
+        Tooltip(self.btn_eject, "Eject: safe to unplug the drive or MP3 player afterwards")
 
         listhead = tk.Frame(main, bg=T.bg, padx=px(24))
         listhead.grid(row=2, column=0, sticky="ew", pady=(0, px(6)))
@@ -1738,7 +1805,12 @@ class App:
                           text="Plug in a USB drive, SD card or MP3 player, or add a folder on the left.")
             return
         kind = next((d.kind for d in self.drives if Path(d.path) == cfg.root), "folder")
-        c.create_text(tx, ay + px(30) * k, text=("USB DRIVE" if kind == "removable" else kind.upper()),
+        caption = {"mp3player": "MP3 PLAYER", "car": "CAR STEREO"}.get(
+            cfg.device, "USB DRIVE" if kind == "removable" else kind.upper())
+        fs = self.filesystem(cfg.root)
+        if fs in ("FAT32", "exFAT", "NTFS", "FAT"):
+            caption += f"  ·  {fs}"
+        c.create_text(tx, ay + px(30) * k, text=caption,
                       fill=T.text, font=F["label"], anchor="w")
         c.create_text(tx, ay + px(72) * k, text=self.fit(self.drive_name(cfg.root), F["h1"], max_w), fill=T.text,
                       font=F["h1"], anchor="w")
@@ -1952,6 +2024,42 @@ class App:
         except tk.TclError:
             pass
 
+    def filesystem(self, path: Path) -> str:
+        key = str(path)
+        if key not in self.fs_cache:
+            self.fs_cache[key] = core.filesystem_type(path)
+        return self.fs_cache[key]
+
+    def drive_kind(self, path: Path) -> str:
+        return next((d.kind for d in self.drives if Path(d.path) == path), "folder")
+
+    def can_eject(self) -> bool:
+        return bool(self.cfg) and self.drive_kind(self.cfg.root) in ("removable", "volume", "mount")
+
+    def eject(self) -> None:
+        if not self.cfg or self.busy:
+            return
+        root = self.cfg.root
+        self.set_status("Ejecting…")
+        self.set_detail(self.drive_name(root))
+        self.btn_eject.state(["disabled"])
+
+        def done(result):
+            ok, message = result or (False, "Couldn't eject.")
+            if ok:
+                self.log(f"Ejected {root}. {message}", "ok")
+                Toast(self, "Safe to unplug", f"{self.drive_name(root)} · {message}")
+                self.cfg = None
+                self.refresh_playlists()
+                self.scan_drives(user=True)
+            else:
+                self.log(f"! {message}", "warn")
+                Toast(self, "Couldn't eject", message, "#7a4a12")
+                self.update_buttons()
+                self.refresh_idle_status()
+
+        self.run_bg(lambda: core.eject_drive(root), done)
+
     def drive_name(self, path: Path) -> str:
         for d in self.drives:
             if Path(d.path) == path:
@@ -1969,7 +2077,9 @@ class App:
         for d in self.drives:
             kind_name = {"removable": "USB drive", "fixed": "Disk", "network": "Network drive",
                          "volume": "Volume", "mount": "Drive"}.get(d.kind, d.kind.capitalize())
-            sub = f"{kind_name} · {core.human_size(d.free)} free" if (d.total and d.free) else kind_name
+            fs = self.filesystem(Path(d.path)) if d.kind != "shared folder" else ""
+            sub = " · ".join(x for x in (kind_name, fs if fs in ("FAT32", "exFAT", "NTFS", "FAT") else "",
+                                          f"{core.human_size(d.free)} free" if (d.total and d.free) else "") if x)
             entries.append((Path(d.path), self.drive_name(Path(d.path)), sub,
                             "folder" if d.kind == "shared folder" else d.kind, d.has_config))
         for p in self.custom_roots:
@@ -2104,6 +2214,10 @@ class App:
         self.update_prune_option()
         self.refresh_playlists()
         self.log(f"Using {path}", "info")
+        advice = core.filesystem_advice(self.filesystem(path), cfg)
+        if advice:
+            self.log("! " + advice, "warn")
+            Toast(self, "Check the drive format", advice, "#7a4a12", seconds=9)
 
     # ---------- auto-sync ----------
 
@@ -2353,6 +2467,7 @@ class App:
         enable(self.btn_sync_sel, idle and sel > 0)
         enable(self.chk_prune, idle and has_cfg)
         enable(self.btn_open_drive, has_cfg)
+        enable(self.btn_eject, idle and self.can_eject())
         enable(self.btn_drive_settings, idle and has_cfg)
         enable(self.auto_chip, idle and has_cfg)
         enable(self.btn_rescan, idle)
@@ -2532,7 +2647,7 @@ class App:
             self.set_detail("Sync again to pick up where it left off")
         elif success:
             self.set_status(f"Synced {lists}")
-            self.set_detail(f"{songs} · you can safely eject the drive")
+            self.set_detail(f"{songs} · eject before unplugging" if self.can_eject() else songs)
             if self.new_songs or not self.automatic:
                 Toast(self, "Auto-sync finished" if self.automatic else "Sync finished", f"{songs} · {lists}")
         else:
