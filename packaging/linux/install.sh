@@ -62,12 +62,34 @@ if fetch SHA256SUMS.txt "$TMP/SHA256SUMS.txt" 2>/dev/null; then
   say "Checksum OK."
 fi
 
+# SpotiBuild before 1.8 installed into the home folder (~/.local/bin + an app-menu entry with
+# the same name as the package's). Left there, the launcher keeps opening that old copy.
+USER_HOME="$HOME"
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+  USER_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
+fi
+DATA="${XDG_DATA_HOME:-$USER_HOME/.local/share}"
+OLD_BIN="$USER_HOME/.local/bin/SpotiBuild"
+OLD_ENTRY="$DATA/applications/spotibuild.desktop"
+if [ -e "$OLD_BIN" ] || [ -e "$USER_HOME/.local/bin/MusicDriveSync" ] || \
+   { [ -f "$OLD_ENTRY" ] && grep -q "/.local/bin/" "$OLD_ENTRY"; }; then
+  say "Removing the older SpotiBuild from your home folder (your settings and music stay)…"
+  pkill -f "$OLD_BIN" 2>/dev/null || true   # close it if it's open
+  rm -f "$OLD_BIN" "$USER_HOME/.local/bin/MusicDriveSync" \
+        "$DATA/applications/musicdrivesync.desktop" \
+        "$DATA/icons/hicolor/512x512/apps/spotibuild.png" "$DATA/icons/hicolor/512x512/apps/musicdrivesync.png" \
+        "$DATA/SpotiBuild/uninstall.sh"
+  if [ -f "$OLD_ENTRY" ] && grep -q "/.local/bin/" "$OLD_ENTRY"; then rm -f "$OLD_ENTRY"; fi
+  update-desktop-database "$DATA/applications" >/dev/null 2>&1 || true
+fi
+
 say "Installing SpotiBuild (you may be asked for your password)…"
 if [ "$KIND" = deb ]; then
   $SUDO apt-get update -q >/dev/null 2>&1 || true
-  DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -q "$TMP/$FILE"
+  # --reinstall / --allow-downgrades: always end up with exactly this release
+  DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -q --reinstall --allow-downgrades "$TMP/$FILE"
 elif command -v dnf >/dev/null 2>&1; then
-  $SUDO dnf install -y "$TMP/$FILE"
+  $SUDO dnf install -y "$TMP/$FILE" || $SUDO dnf reinstall -y "$TMP/$FILE"
 else
   $SUDO zypper --non-interactive install --allow-unsigned-rpm "$TMP/$FILE"
 fi
@@ -83,5 +105,6 @@ if ! command -v spotdl >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/spotdl" ]; th
   fi
 fi
 
-say "Done! Open SpotiBuild from your app launcher (in the Linux apps folder on a Chromebook),"
-say "or type: spotibuild"
+VERSION="$(cat /opt/spotibuild/version 2>/dev/null || echo "")"
+say "Done! SpotiBuild ${VERSION} is installed. Open it from your app launcher"
+say "(the Linux apps folder on a Chromebook), or type: spotibuild"

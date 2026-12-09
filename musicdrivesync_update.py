@@ -474,6 +474,7 @@ def cleanup() -> None:
             if leftover.exists():
                 _remove(leftover)
     if IS_LINUX and FROZEN and Path(sys.executable).resolve().parent == LINUX_SYSTEM_DIR:
+        remove_legacy_home_install()
         # The package itself was upgraded past the self-updated copy: that copy is stale.
         copy = linux_user_copy()
         try:
@@ -488,6 +489,41 @@ def cleanup() -> None:
             if item.name.startswith("v") and not is_newer(item.name[1:], current_version()):
                 _remove(item)
         _pending_path().unlink(missing_ok=True)
+
+
+def remove_legacy_home_install(home: Optional[Path] = None) -> list[Path]:
+    """SpotiBuild before 1.8 installed into the home folder: ~/.local/bin/SpotiBuild and an
+    app-menu entry with the same name as the package's, which the launcher prefers. Once the
+    package is installed, those old files only open the old version, so they go.
+    Settings, the self-updated copy and music are left alone. Returns what was removed."""
+    home = home or Path.home()
+    data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share")
+    entry = data / "applications" / "spotibuild.desktop"
+    removed = []
+    try:
+        old_entry = entry.is_file() and "/.local/bin/" in entry.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        old_entry = False
+    candidates = [home / ".local" / "bin" / "SpotiBuild", home / ".local" / "bin" / "MusicDriveSync",
+                  data / "applications" / "musicdrivesync.desktop",
+                  data / "icons" / "hicolor" / "512x512" / "apps" / "spotibuild.png",
+                  data / "icons" / "hicolor" / "512x512" / "apps" / "musicdrivesync.png",
+                  data / "SpotiBuild" / "uninstall.sh"]
+    if old_entry:
+        candidates.append(entry)
+    for path in candidates:
+        if path.is_file() or path.is_symlink():
+            try:
+                path.unlink()
+                removed.append(path)
+            except OSError:
+                pass
+    if removed:
+        try:
+            subprocess.run(["update-desktop-database", str(data / "applications")], capture_output=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return removed
 
 
 def _remove(path: Path) -> None:

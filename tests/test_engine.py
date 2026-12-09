@@ -399,7 +399,27 @@ def main() -> int:
     assert upd.platform_key() in ("windows-x64", "linux-x64", "linux-arm64", "macos-arm64", "macos-x64")
     ok_here, why = upd.can_update()
     assert not ok_here and "source" in why  # tests run from source, which never replaces itself
-    print("[ok] updater: version order, manifest checks, app pulled out of a .deb")
+    # The pre-1.8 home-folder install is cleared away once the package is in
+    old_home = work / "oldhome"
+    (old_home / ".local" / "bin").mkdir(parents=True)
+    (old_home / ".local" / "bin" / "SpotiBuild").write_bytes(b"old")
+    apps = old_home / ".local" / "share" / "applications"
+    apps.mkdir(parents=True)
+    (apps / "spotibuild.desktop").write_text(f"[Desktop Entry]\nExec={old_home}/.local/bin/SpotiBuild\n")
+    keep = old_home / ".local" / "share" / "SpotiBuild" / "app"
+    keep.mkdir(parents=True)
+    (keep / "SpotiBuild").write_bytes(b"self-updated copy")
+    saved_xdg = os.environ.pop("XDG_DATA_HOME", None)
+    try:
+        gone = upd.remove_legacy_home_install(old_home)
+    finally:
+        if saved_xdg is not None:
+            os.environ["XDG_DATA_HOME"] = saved_xdg
+    assert not (old_home / ".local" / "bin" / "SpotiBuild").exists() and not (apps / "spotibuild.desktop").exists()
+    assert (keep / "SpotiBuild").exists() and len(gone) == 2, gone
+    (apps / "spotibuild.desktop").write_text("[Desktop Entry]\nExec=spotibuild\n")  # the package's own: kept
+    assert upd.remove_legacy_home_install(old_home) == [] and (apps / "spotibuild.desktop").exists()
+    print("[ok] updater: version order, manifest checks, app pulled out of a .deb, old home install cleared")
 
     # Download problems in plain words, grouped by cause
     key, who, reason, advice = core.friendly_problem(

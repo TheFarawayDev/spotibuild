@@ -372,8 +372,14 @@ jobs:
         run: |
           set -e
           if [ "${{ matrix.chromebook }}" = "true" ]; then
+            # an older SpotiBuild from the pre-1.8 zip installer is still in the home folder
+            mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
+            printf '#!/bin/sh\necho SpotiBuild 1.7.1\n' > "$HOME/.local/bin/SpotiBuild" && chmod +x "$HOME/.local/bin/SpotiBuild"
+            printf '[Desktop Entry]\nExec=%s/.local/bin/SpotiBuild\n' "$HOME" > "$HOME/.local/share/applications/spotibuild.desktop"
             (cd pkgs && sha256sum SpotiBuild-Linux-* > SHA256SUMS.txt)
             SPOTIBUILD_INSTALL_FROM=pkgs sh packaging/linux/install.sh
+            test ! -e "$HOME/.local/bin/SpotiBuild" && test ! -e "$HOME/.local/share/applications/spotibuild.desktop"
+            SPOTIBUILD_INSTALL_FROM=pkgs sh packaging/linux/install.sh   # running it again reinstalls cleanly
           elif [ "${{ matrix.rpm }}" = "true" ]; then dnf install -y "./pkgs/SpotiBuild-Linux-${{ matrix.arch }}.rpm"
           else DEBIAN_FRONTEND=noninteractive apt-get install -y -q "./pkgs/SpotiBuild-Linux-${{ matrix.arch }}.deb"; fi
           test -x /usr/bin/spotibuild

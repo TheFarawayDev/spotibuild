@@ -68,7 +68,8 @@ run the one-line command above, then share your USB drive or MP3 player with Lin
 (right-click it → Share with Linux). ChromeOS 145 and newer no longer installs `.deb` files by
 double-clicking them in Files ("Install with Linux" was removed with the move to the new Linux
 environment, Baguette), so the terminal is the way in. Drives shared under both the older
-`/mnt/chromeos` and the newer `/mnt/shared` locations are found.
+`/mnt/chromeos` and the newer `/mnt/shared` locations are found. If an older SpotiBuild (from the pre-1.8 zip) is in your
+home folder, the command removes it so the launcher opens the new one; settings are kept.
 
 ## Make a release
 

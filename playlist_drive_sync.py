@@ -75,6 +75,7 @@ LOOKUP_MODES = {
 
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.8.6", "Undercurrent", "Linux/Chromebook install replaces an older home-folder SpotiBuild instead of hiding behind it"),
     ("1.8.5", "Backwash", "Chromebooks: one-line install for ChromeOS 145+, drives found on the new Linux (Baguette)"),
     ("1.8.4", "Slack Water", "Handles a day-long Spotify pause: own finder takes over, explained once, one-click switch"),
     ("1.8.3", "Estuary", "Activity explains download problems in plain words and groups repeats; clearer progress"),
@@ -108,7 +109,7 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.8.5"  # the release workflow stamps this from the git tag
+VERSION = "1.8.6"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
