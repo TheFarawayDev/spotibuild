@@ -2226,7 +2226,10 @@ class SettingsDialog(Dialog):
             except OSError as exc:
                 self.app.log(f"✖ Could not save drive settings: {exc}", "err")
         s = self.app.settings
+        keys_before = (s.client_id, s.client_secret)
         s.client_id, s.client_secret = self.cid_box.value().strip(), self.secret.get().strip()
+        if (s.client_id, s.client_secret) != keys_before:
+            s.slow_until = ""  # a Spotify pause belonged to the old keys
         s.cookie_file = self.cookie_box.value().strip()
         s.auto_sync, s.threads = self.auto_sync.get(), int(self.threads.get() or 8)
         s.system_title_bar = not self.title_bar.get()
@@ -4167,7 +4170,8 @@ class App:
         self.sync_count = len(targets)
 
         def work():
-            return core.sync_many(tools, cfg, targets, prune, yes, ui, settings, full=full)
+            # by hand: always ask Spotify; automatic: may lean on a recent check
+            return core.sync_many(tools, cfg, targets, prune, yes, ui, settings, full=full, quick=automatic)
 
         self.run_bg(work, self.sync_finished)
 

@@ -75,6 +75,7 @@ LOOKUP_MODES = {
 
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.8.8", "Groundswell", "Syncs always check Spotify for new songs; old formats replaced, one entry per song in the .m3u"),
     ("1.8.7", "Tidepool", "Unfinished syncs still write the MP3 player's playlist file for the songs already copied"),
     ("1.8.6", "Undercurrent", "Linux/Chromebook install replaces an older home-folder SpotiBuild instead of hiding behind it"),
     ("1.8.5", "Backwash", "Chromebooks: one-line install for ChromeOS 145+, drives found on the new Linux (Baguette)"),
@@ -110,7 +111,7 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.8.7"  # the release workflow stamps this from the git tag
+VERSION = "1.8.8"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -1351,10 +1352,38 @@ def unique_folder(cfg: DriveConfig, wanted: str, ignore: Optional[Playlist] = No
 
 
 def count_tracks(folder: Path) -> int:
+    """Songs in the folder. A song kept in two formats (after the drive's format
+    changed) counts once."""
     try:
-        return sum(1 for f in folder.iterdir() if f.suffix.lower() in AUDIO_EXTS)
+        return len({f.stem.lower() for f in folder.iterdir() if f.suffix.lower() in AUDIO_EXTS})
     except OSError:
         return 0
+
+
+def replace_old_formats(folder: Path, fmt: str) -> list[str]:
+    """After the drive's format changes (say M4A → MP3 for an MP3 player), remove a song's
+    old-format copy once the same song exists in the new format. Songs that haven't been
+    re-downloaded yet keep their old copy, so nothing disappears. Returns removed names."""
+    want = "." + fmt.lower().lstrip(".")
+    groups: dict[str, list[Path]] = {}
+    try:
+        for f in folder.iterdir():
+            if f.is_file() and f.suffix.lower() in AUDIO_EXTS:
+                groups.setdefault(f.stem.lower(), []).append(f)
+    except OSError:
+        return []
+    removed = []
+    for files in groups.values():
+        if len(files) < 2 or not any(f.suffix.lower() == want for f in files):
+            continue
+        for f in files:
+            if f.suffix.lower() != want:
+                try:
+                    f.unlink()
+                    removed.append(f.name)
+                except OSError:
+                    pass
+    return removed
 
 
 def find_existing(cfg: DriveConfig, playlist_id: str) -> Optional[Playlist]:
@@ -1521,6 +1550,15 @@ def problem_text(reason: str, advice: str, songs: list[str], count: int) -> str:
         rest = count - len(named)
         who = f"{count} songs" + (f" ({', '.join(named)}{f' and {rest} more' if rest > 0 else ''})" if named else "")
     return f"Skipped {who}: {reason}." + (f" {advice}" if advice else "")
+
+
+def _lag_note(ui) -> None:
+    """Once per sync: what the own finder can't know while Spotify's API is unavailable."""
+    if not getattr(ui, "lag_noted", False):
+        ui.lag_noted = True
+        ui.info("Spotify's public page can be a few hours behind the playlist, so songs added very "
+                "recently may not show up yet; they sync once Spotify's look-ups work again "
+                "(your own Spotify keys in Settings avoid the wait).")
 
 
 def classify_spotdl_line(line: str) -> str:
@@ -1825,10 +1863,14 @@ def track_ids_of(songs: list[dict]) -> list[str]:
     return out
 
 
+QUICK_TRUST_HOURS = 6  # Spotify's public page can lag hours behind; only lean on it briefly
+
+
 def save_quick_state(folder: Path, cfg: DriveConfig, songs: list[dict], complete: bool) -> None:
+    """Called after spotDL has listed the playlist through Spotify's API ('verified')."""
     old = read_json(folder / QUICK_NAME)
     state = {"tracks": track_ids_of(songs), "complete": complete,
-             "settings": song_fingerprint(cfg), "checked": now_stamp()}
+             "settings": song_fingerprint(cfg), "checked": now_stamp(), "verified": now_stamp()}
     if isinstance(old, dict) and isinstance(old.get("order"), list):
         state["order"] = old["order"]  # song order for MP3 players (see tidy_order_file)
     try:
@@ -1844,6 +1886,11 @@ def playlist_unchanged(cfg: DriveConfig, playlist: Playlist, folder: Path) -> Op
     if not isinstance(state, dict) or not state.get("complete") or state.get("settings") != song_fingerprint(cfg):
         return None
     if not (folder / STATE_NAME).is_file() and not (folder / DIRECT_NAME).is_file():
+        return None
+    # Spotify's public page can show an old version of a playlist for hours after songs
+    # are added, so it can't prove "nothing changed" for long after Spotify's API last did.
+    verified = parse_time(str(state.get("verified", "")))
+    if not verified or (datetime.now() - verified).total_seconds() > QUICK_TRUST_HOURS * 3600:
         return None
     pid = parse_playlist_id(playlist.url)
     ids = fetch_track_ids(pid) if pid else None
@@ -1958,6 +2005,7 @@ def direct_sync(tools: Tools, cfg: DriveConfig, playlist: Playlist, folder: Path
     missing = [s for s in songs if s["file"].lower() not in present]
     ui.info(f"Found {total} songs on Spotify's public page (no Spotify API needed); "
             f"{len(missing)} to download.")
+    _lag_note(ui)
     if partial:
         ui.warn(f"Spotify's public page lists only the first {EMBED_LIMIT} songs of a playlist; the rest sync "
                 "when Spotify's API is available again.")
@@ -2073,8 +2121,9 @@ def finish_direct(cfg: DriveConfig, playlist: Playlist, folder: Path, ui: Consol
 
 def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Optional[bool],
                   assume_yes: bool, ui: ConsoleUI = _console,
-                  settings: Optional[AppSettings] = None, full: bool = False) -> bool:
-    result = _sync_playlist(tools, cfg, playlist, prune, assume_yes, ui, settings, full)
+                  settings: Optional[AppSettings] = None, full: bool = False, quick: bool = True) -> bool:
+    """quick=False: always ask Spotify for the playlist (a sync someone started by hand)."""
+    result = _sync_playlist(tools, cfg, playlist, prune, assume_yes, ui, settings, full or not quick)
     if not result:
         # Didn't finish (stopped, Spotify paused, download errors): the songs that did make it
         # onto the drive still get the player's playlist file, so they show up on the player.
@@ -2265,7 +2314,7 @@ def tidy_order_file(folder: Path, playlist: Playlist) -> None:
             pass
 
 
-def desired_order(folder: Path, playlist: Playlist) -> list[str]:
+def desired_order(folder: Path, playlist: Playlist, fmt: str = "") -> list[str]:
     """Every file in the folder in the order a player should find it: songs in playlist
     order (each followed by its lyrics), songs no longer in the playlist, then the rest."""
     try:
@@ -2273,6 +2322,12 @@ def desired_order(folder: Path, playlist: Playlist) -> list[str]:
     except OSError:
         return []
     present, seen, out = set(files), set(), []
+    songs_seen: set[str] = set()
+    # the file for each song (by name without extension), preferring the drive's format
+    by_stem: dict[str, str] = {}
+    for f in sorted(files, key=lambda n: (Path(n).suffix.lower() != "." + (fmt or "").lower(), n.lower())):
+        if Path(f).suffix.lower() in AUDIO_EXTS:
+            by_stem.setdefault(Path(f).stem.lower(), f)
 
     def add(name: str) -> None:
         if name in present and name not in seen:
@@ -2281,10 +2336,16 @@ def desired_order(folder: Path, playlist: Playlist) -> list[str]:
 
     audio = [f for f in files if Path(f).suffix.lower() in AUDIO_EXTS]
     for name in playlist_order(folder, playlist) + sorted(audio, key=str.lower):
-        if name in present and Path(name).suffix.lower() in AUDIO_EXTS:
-            add(name)
-            add(str(Path(name).with_suffix(".lrc")))
+        stem = Path(name).stem.lower()
+        if Path(name).suffix.lower() not in AUDIO_EXTS or stem in songs_seen or stem not in by_stem:
+            continue  # spotDL's order may name an older format: use the copy that's there
+        songs_seen.add(stem)
+        add(by_stem[stem])
+        add(str(Path(by_stem[stem]).with_suffix(".lrc")))
     for name in sorted(files, key=str.lower):
+        if Path(name).suffix.lower() in AUDIO_EXTS and Path(name).stem.lower() in songs_seen:
+            if name not in seen:  # an older-format twin: keep it out of the player's list
+                continue
         add(name)
     return out
 
@@ -2468,6 +2529,10 @@ def prepare_for_player(cfg: DriveConfig, playlist: Playlist, folder: Path, ui: C
     """After a sync: tidy the folder for MP3 players / car stereos. quick=True (a sync that
     was stopped) only writes the playlist file and skips the slower art and re-order steps."""
     try:
+        old = replace_old_formats(folder, cfg.audio_format)
+        if old:
+            ui.info(f"Replaced {len(old)} song(s) left in an older format with their "
+                    f"{cfg.audio_format.upper()} copies.")
         if cfg.is_player or cfg.player_order:
             junk = remove_junk(folder)
             if junk:
@@ -2478,7 +2543,7 @@ def prepare_for_player(cfg: DriveConfig, playlist: Playlist, folder: Path, ui: C
                 ui.info(f"Album art made player-sized in {shrunk} song(s).")
         if cfg.is_player:
             tidy_order_file(folder, playlist)
-        order = desired_order(folder, playlist)
+        order = desired_order(folder, playlist, cfg.audio_format)
         if cfg.is_player:
             if cfg.m3u and write_player_playlist(cfg, playlist, folder, order):
                 ui.info(f"Playlist file for the player's Playlists menu: {player_playlist_path(cfg, playlist).name}")
@@ -2615,8 +2680,10 @@ def eject_drive(root: Path) -> tuple[bool, str]:
 
 def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: Optional[bool],
               assume_yes: bool, ui: ConsoleUI = _console,
-              settings: Optional[AppSettings] = None, full: bool = False) -> bool:
-    """full=True checks every song with spotDL even when a playlist looks unchanged."""
+              settings: Optional[AppSettings] = None, full: bool = False, quick: bool = True) -> bool:
+    """full=True checks every song with spotDL even when a playlist looks unchanged.
+    quick=False (a sync started by hand) always asks Spotify for each playlist; automatic
+    syncs may skip a playlist that Spotify's API confirmed unchanged in the last few hours."""
     if not playlists:
         ui.info("No playlists to sync. Add one first.")
         return True
@@ -2634,14 +2701,14 @@ def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: 
     if cfg.is_player and cfg.audio_format not in PLAYER_FORMATS:
         ui.warn(f"{cfg.audio_format.upper()} files may not play on your MP3 player; MP3 is the safe choice.")
     results: list[tuple[Playlist, bool]] = []
-    if not full:
+    if not full and quick:
         prefetch_track_ids(playlists)
     for index, playlist in enumerate(playlists):
         if ui.cancelled:
             break
         ui.playlist_started(index, len(playlists), playlist)
         try:
-            success = sync_playlist(tools, cfg, playlist, prune, assume_yes, ui, settings, full=full)
+            success = sync_playlist(tools, cfg, playlist, prune, assume_yes, ui, settings, full=full, quick=quick)
         except OSError as exc:  # drive unplugged, disk full, permissions…
             ui.err(f"File error while syncing '{playlist.name}': {exc}")
             success = False

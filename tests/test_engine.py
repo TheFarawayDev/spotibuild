@@ -262,6 +262,14 @@ def main() -> int:
         assert core.playlist_unchanged(qcfg, qpl, qdir) is False
         core.fetch_track_ids = lambda pid, cached=True: None
         assert core.playlist_unchanged(qcfg, qpl, qdir) is None  # can't tell: run spotDL
+        # a sync started by hand always asks Spotify, however unchanged the public page looks
+        assert not core.sync_playlist(broken, qcfg, qpl, None, False, RecordingUI(), quick=False)
+        # Spotify's public page lags behind: once the API's last word is old, it can't prove "unchanged"
+        qstate = json.loads((qdir / core.QUICK_NAME).read_text())
+        qstate["verified"] = "2020-01-01T00:00:00"
+        (qdir / core.QUICK_NAME).write_text(json.dumps(qstate))
+        assert core.playlist_unchanged(qcfg, qpl, qdir) is None
+        core.save_quick_state(qdir, qcfg, qsongs, True)
         qcfg.audio_format = "flac"  # different files wanted: never skip
         core.fetch_track_ids = lambda pid, cached=True: ["A" * 22, "B" * 22]
         assert core.playlist_unchanged(qcfg, qpl, qdir) is None
@@ -386,6 +394,28 @@ def main() -> int:
     listed = [ln for ln in m3u.read_bytes().decode("utf-8-sig").split("\r\n") if ln]
     assert len(listed) == 5, listed
     print("[ok] unfinished syncs: the player's .m3u lists the songs already on the drive")
+
+    # The drive's format changed (M4A → MP3): old copies go once the new ones exist,
+    # songs not re-downloaded yet stay, and the player's list has each song once, in order
+    xcfg = core.DriveConfig(root=work / "formats")
+    xcfg.initialize("Music", "m4a")
+    xpl = core.create_playlist(xcfg, "5" * 22, "Mix", "Mix")
+    xdir = xcfg.playlist_dir(xpl)
+    for name in ("A - One.m4a", "A - Two.m4a", "A - Three.m4a", "A - One.mp3", "A - Three.mp3", "A - One.lrc"):
+        (xdir / name).write_bytes(b"x")
+    (xdir / core.ORDER_M3U).write_text("A - Three.m4a\nA - One.m4a\nA - Two.m4a\n")
+    assert core.count_tracks(xdir) == 3  # each song once, whatever the formats
+    xcfg.apply_device("mp3player")  # → MP3
+    assert xcfg.audio_format == "mp3"
+    ui_x = RecordingUI()
+    core.prepare_for_player(xcfg, xpl, xdir, ui_x)
+    left = sorted(p.name for p in xdir.iterdir() if p.suffix in (".mp3", ".m4a"))
+    assert left == ["A - One.mp3", "A - Three.mp3", "A - Two.m4a"], left
+    listed = [ln.split("\\")[-1] for ln in core.player_playlist_path(xcfg, xpl).read_bytes()
+              .decode("utf-8-sig").split("\r\n") if ln]
+    assert listed == ["A - Three.mp3", "A - One.mp3", "A - Two.m4a"], listed
+    assert any("older format" in t for _, t in ui_x.lines), ui_x.lines
+    print("[ok] format change: old copies replaced, one entry per song in playlist order")
 
     # Updater: versions, manifest checks, pulling the app out of a .deb
     import io
