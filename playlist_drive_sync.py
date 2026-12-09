@@ -75,6 +75,7 @@ LOOKUP_MODES = {
 
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.8.7", "Tidepool", "Unfinished syncs still write the MP3 player's playlist file for the songs already copied"),
     ("1.8.6", "Undercurrent", "Linux/Chromebook install replaces an older home-folder SpotiBuild instead of hiding behind it"),
     ("1.8.5", "Backwash", "Chromebooks: one-line install for ChromeOS 145+, drives found on the new Linux (Baguette)"),
     ("1.8.4", "Slack Water", "Handles a day-long Spotify pause: own finder takes over, explained once, one-click switch"),
@@ -109,7 +110,7 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.8.6"  # the release workflow stamps this from the git tag
+VERSION = "1.8.7"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -2073,6 +2074,25 @@ def finish_direct(cfg: DriveConfig, playlist: Playlist, folder: Path, ui: Consol
 def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Optional[bool],
                   assume_yes: bool, ui: ConsoleUI = _console,
                   settings: Optional[AppSettings] = None, full: bool = False) -> bool:
+    result = _sync_playlist(tools, cfg, playlist, prune, assume_yes, ui, settings, full)
+    if not result:
+        # Didn't finish (stopped, Spotify paused, download errors): the songs that did make it
+        # onto the drive still get the player's playlist file, so they show up on the player.
+        try:
+            folder = cfg.playlist_dir(playlist)
+            songs = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_EXTS]
+        except OSError:
+            songs = []
+        if songs:
+            prepare_for_player(cfg, playlist, folder, ui, quick=ui.cancelled)
+            if cfg.is_player and cfg.m3u and player_playlist_path(cfg, playlist).is_file():
+                ui.info(f"The player's playlist file lists the {len(songs)} song{'s' if len(songs) != 1 else ''} "
+                        "already on the drive; the rest are added next sync.")
+    return result
+
+
+def _sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Optional[bool],
+                   assume_yes: bool, ui: ConsoleUI, settings: Optional[AppSettings], full: bool) -> bool:
     folder = cfg.playlist_dir(playlist)
     folder.mkdir(parents=True, exist_ok=True)
     ui.header(f"Syncing: {playlist.name}")
@@ -2443,14 +2463,16 @@ def shrink_folder_art(folder: Path, ui: ConsoleUI) -> int:
     return changed
 
 
-def prepare_for_player(cfg: DriveConfig, playlist: Playlist, folder: Path, ui: ConsoleUI) -> None:
-    """After a sync: tidy the folder for MP3 players / car stereos."""
+def prepare_for_player(cfg: DriveConfig, playlist: Playlist, folder: Path, ui: ConsoleUI,
+                       quick: bool = False) -> None:
+    """After a sync: tidy the folder for MP3 players / car stereos. quick=True (a sync that
+    was stopped) only writes the playlist file and skips the slower art and re-order steps."""
     try:
         if cfg.is_player or cfg.player_order:
             junk = remove_junk(folder)
             if junk:
                 ui.info(f"Removed {junk} hidden macOS file(s) players would list as songs.")
-        if cfg.small_art:
+        if cfg.small_art and not quick:
             shrunk = shrink_folder_art(folder, ui)
             if shrunk:
                 ui.info(f"Album art made player-sized in {shrunk} song(s).")
@@ -2460,7 +2482,7 @@ def prepare_for_player(cfg: DriveConfig, playlist: Playlist, folder: Path, ui: C
         if cfg.is_player:
             if cfg.m3u and write_player_playlist(cfg, playlist, folder, order):
                 ui.info(f"Playlist file for the player's Playlists menu: {player_playlist_path(cfg, playlist).name}")
-        if cfg.player_order:
+        if cfg.player_order and not quick:
             if sort_folder_for_player(folder, order):
                 ui.info("Songs re-ordered so the player plays them in playlist order.")
     except OSError as exc:

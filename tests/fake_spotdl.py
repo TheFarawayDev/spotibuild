@@ -4,6 +4,7 @@ It reads the "current playlist" from the JSON file named in $FAKE_PLAYLIST
 (a list of {"url", "name", "artists"}), and mimics `spotdl sync`:
 creating/reading the .spotdl state file, writing one file per song,
 honoring --sync-without-deleting, and printing --simple-tui style lines.
+$FAKE_FAIL_AFTER=N makes it stop with an error after N songs.
 """
 
 import json
@@ -53,6 +54,10 @@ def main() -> int:
                 f.write("audio")
             print(f'Downloaded "{song["artists"][0]} - {song["name"]}": https://music.youtube.com/watch?v=x{i}')
         print(f"{i}/{len(playlist)} complete")
+        if os.environ.get("FAKE_FAIL_AFTER") and i >= int(os.environ["FAKE_FAIL_AFTER"]):
+            # like spotDL crashing part-way: no playlist file, no saved state
+            print("AudioProviderError: YT-DLP download error - https://music.youtube.com/watch?v=x", flush=True)
+            return 1
 
     if "--m3u" in args:  # like spotDL: a playlist file listing the songs in playlist order
         with open(args[args.index("--m3u") + 1], "w", encoding="utf-8") as f:

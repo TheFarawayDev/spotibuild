@@ -361,6 +361,32 @@ def main() -> int:
         os.environ.pop(core.ENV_DIRECT, None)
     print("[ok] Spotify pauses: explained once, API-only skips the rest, Automatic finds songs itself")
 
+    # A sync that doesn't finish still gives the MP3 player a playlist file for what made it
+    fcfg = core.DriveConfig(root=work / "partial")
+    fcfg.initialize("Music", "mp3")
+    fcfg.apply_device("mp3player")
+    fpl = core.create_playlist(fcfg, "4" * 22, "Road Trip", "Road Trip")
+    plist.write_text(json.dumps([song(n) for n in range(1, 6)]))
+    os.environ["FAKE_FAIL_AFTER"] = "3"
+    real_prefetch2, core.prefetch_track_ids = core.prefetch_track_ids, lambda pls: None
+    try:
+        ui_f = RecordingUI()
+        assert not core.sync_playlist(tools, fcfg, fpl, None, False, ui_f, core.AppSettings(lookup="spotify"))
+    finally:
+        os.environ.pop("FAKE_FAIL_AFTER", None)
+        core.prefetch_track_ids = real_prefetch2
+    m3u = core.player_playlist_path(fcfg, fpl)
+    assert m3u.is_file(), [t for _, t in ui_f.lines]
+    listed = [ln for ln in m3u.read_bytes().decode("utf-8-sig").split("\r\n") if ln]
+    assert len(listed) == 3 and all(ln.startswith("Music\\Road Trip\\") for ln in listed), listed
+    assert any("already on the drive" in t for _, t in ui_f.lines), ui_f.lines
+    # …and once the next sync finishes, it lists everything
+    plist.write_text(json.dumps([song(n) for n in range(1, 6)]))
+    assert core.sync_playlist(tools, fcfg, fpl, None, False, RecordingUI(), core.AppSettings(lookup="spotify"))
+    listed = [ln for ln in m3u.read_bytes().decode("utf-8-sig").split("\r\n") if ln]
+    assert len(listed) == 5, listed
+    print("[ok] unfinished syncs: the player's .m3u lists the songs already on the drive")
+
     # Updater: versions, manifest checks, pulling the app out of a .deb
     import io
     import tarfile
