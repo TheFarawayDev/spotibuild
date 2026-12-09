@@ -75,6 +75,7 @@ LOOKUP_MODES = {
 
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.8.4", "Slack Water", "Handles a day-long Spotify pause: own finder takes over, explained once, one-click switch"),
     ("1.8.3", "Estuary", "Activity explains download problems in plain words and groups repeats; clearer progress"),
     ("1.8.2", "Wellspring", "Smoother animations: every frame is drawn ahead, so windows never glitch while they move"),
     ("1.8.1", "Meniscus", "Liquid animations: windows, menus and notices drop in, fill out and drain away"),
@@ -106,7 +107,7 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.8.3"  # the release workflow stamps this from the git tag
+VERSION = "1.8.4"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -1428,18 +1429,30 @@ RATE_LIMIT_GIVE_UP = 15 * 60   # Spotify asks us to wait longer than this: stop 
 EXIT_RATE_LIMITED = 75
 
 
+def clock_time(when: datetime) -> str:
+    """'8:02 PM', 'tomorrow 8:02 PM' or 'Dec 10, 8:02 PM'."""
+    t = when.strftime("%I:%M %p").lstrip("0")
+    days = (when.date() - datetime.now().date()).days
+    if days == 0:
+        return t
+    if days == 1:
+        return f"tomorrow {t}"
+    return f"{when.strftime('%b')} {when.day}, {t}"
+
+
 def rate_limit_message(settings: Optional["AppSettings"], wait: Optional[int]) -> str:
     """What to tell the user when Spotify rate-limits look-ups."""
     own = bool(settings and settings.has_keys)
     if wait and wait > RATE_LIMIT_GIVE_UP:
-        hours = wait / 3600
-        span = f"about {round(hours)} hour{'s' if round(hours) != 1 else ''}" if hours >= 1 else \
-            f"about {round(wait / 60)} minutes"
         who = "your Spotify keys" if own else "the shared spotDL key"
-        tip = ("Spotify counts look-ups per developer account, so this usually comes from "
-               "syncing big playlists many times in a row." if own else
-               "Add your own free Spotify keys in Settings to avoid the shared limit.")
-        return f"Spotify has paused song look-ups on {who} for {span}. Stopping this sync; try again later. {tip}"
+        when = clock_time(datetime.now() + timedelta(seconds=wait))
+        if settings is not None and settings.lookup in ("auto", "public"):
+            return (f"Spotify has paused song look-ups on {who} until {when}. Until then SpotiBuild finds "
+                    "the songs itself (Spotify's public page + YouTube Music).")
+        tip = ("" if own else " Your own free Spotify keys (Settings) also avoid the shared limit.")
+        return (f"Spotify has paused song look-ups on {who} until {when}, so playlists with changes can't "
+                "sync until then. Set Finding songs to Automatic in Settings › This computer to sync "
+                f"without Spotify's API in the meantime.{tip}")
     if own:
         return ("Spotify is slowing down look-ups on your keys (too many in a short time). spotDL waits and "
                 "carries on; SpotiBuild will look up fewer songs at once for the next hour.")
@@ -1624,15 +1637,22 @@ def run_spotdl(tools: Tools, cfg: DriveConfig, playlist: Playlist, folder: Path,
             elif kind == "ratelimit":
                 m = _RETRY_RE.search(line)
                 wait = int(m.group(1)) if m else None
-                if settings is not None and not warned_rate_limit:  # ease off for the next hour
-                    settings.slow_until = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
+                if settings is not None and not warned_rate_limit:
+                    # ease off for the next hour, or for as long as Spotify says it has paused us
+                    # (asking again during a pause only makes it longer)
+                    until = datetime.now() + timedelta(seconds=max(3600, wait or 0))
+                    old = parse_time(settings.slow_until)
+                    if not old or old < until:
+                        settings.slow_until = until.strftime("%Y-%m-%dT%H:%M:%S")
                     try:
                         settings.save()
                     except OSError:
                         pass
                 if wait and wait > RATE_LIMIT_GIVE_UP:
                     ui.output(line, kind)
-                    ui.err(rate_limit_message(settings, wait))
+                    if not getattr(ui, "spotify_paused", None):  # said once per sync
+                        ui.err(rate_limit_message(settings, wait))
+                    ui.spotify_paused = datetime.now() + timedelta(seconds=wait)
                     kill_tree(proc)
                     proc.wait()
                     return EXIT_RATE_LIMITED
@@ -2067,6 +2087,12 @@ def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Opt
                 prepare_for_player(cfg, playlist, folder, ui)
             return True
 
+    paused = getattr(ui, "spotify_paused", None)
+    if paused and not use_own_finder(settings):
+        # Spotify's API is paused and this computer is set to use only that: don't ask again
+        ui.warn(f"Not synced: Spotify's look-ups are paused until {clock_time(paused)}.")
+        return False
+
     if use_own_finder(settings):
         if settings and settings.lookup == "auto":
             ui.info("Spotify limited look-ups recently, so SpotiBuild finds the songs itself this time.")
@@ -2083,8 +2109,10 @@ def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Opt
         result = direct_sync(tools, cfg, playlist, folder, ui, settings)
         if result is not None:
             return finish_direct(cfg, playlist, folder, ui, result)
+        ui.err(f"Not synced: '{playlist.name}' (Spotify is paused and SpotiBuild's own finder couldn't run).")
+        return False
     if code != 0:
-        if not ui.cancelled:
+        if not ui.cancelled and code != EXIT_RATE_LIMITED:  # a pause was already explained
             ui.err(f"spotDL stopped with an error (code {code}) for '{playlist.name}'.")
         return False
 
@@ -2561,6 +2589,9 @@ def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: 
     if not playlists:
         ui.info("No playlists to sync. Add one first.")
         return True
+    paused = getattr(ui, "spotify_paused", None)
+    if paused and paused <= datetime.now():  # a pause from an earlier sync is over
+        ui.spotify_paused = None
     if recover_sorting(cfg.music_root):
         ui.warn("Put back files from an interrupted re-order.")
     try:
@@ -2591,7 +2622,10 @@ def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: 
                 break
     ui.header("Cancelled" if ui.cancelled else "Summary")
     for playlist, success in results:
-        (ui.ok if success else ui.err)(playlist.name)
+        if success:
+            ui.ok(f"Synced: {playlist.name}")
+        else:
+            ui.err(f"Not synced: {playlist.name}")
     everything_ok = not ui.cancelled and all(success for _, success in results)
     # Record the drive-wide "last synced" time; automatic syncing counts from it.
     if not ui.cancelled and results and len(playlists) == len(cfg.playlists):

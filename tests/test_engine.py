@@ -274,7 +274,7 @@ def main() -> int:
     st.client_id, st.client_secret = "id", "secret"
     msg = core.rate_limit_message(st, 30)
     assert "your keys" in msg and "Adding your own" not in msg, msg
-    assert "about 24 hours" in core.rate_limit_message(st, 86400)
+    assert "until tomorrow" in core.rate_limit_message(st, 86400)
     st.slow_until = (core.datetime.now() + core.timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S")
     args = st.spotdl_args()
     assert args[args.index("--threads") + 1] == "2", args
@@ -315,6 +315,46 @@ def main() -> int:
         core.fetch_embed = real_embed
         os.environ.pop(core.ENV_DIRECT, None)
     print("[ok] own finder: songs from Spotify's public page, spotDL-style names, existing files kept")
+
+    # A day-long Spotify pause in the middle of a sync: said once, no spotDL errors per playlist;
+    # "Spotify's API only" skips the rest, Automatic finds the songs itself.
+    pcfg = core.DriveConfig(root=work / "paused")
+    pcfg.initialize("Music", "mp3")
+    for name in ("One", "Two", "Three"):
+        pcfg.playlists.append(core.Playlist(url="https://open.spotify.com/playlist/" + name[0] * 22,
+                                            folder=name, name=name))
+    paused_tools = core.Tools([sys.executable, str(HERE / "fake_spotdl_paused.py")], "4.6.0", "ffmpeg")
+    real_prefetch, core.prefetch_track_ids = core.prefetch_track_ids, lambda pls: None
+    try:
+        ui_p = RecordingUI()
+        st_p = core.AppSettings(lookup="spotify")
+        st_p.save = lambda: None
+        assert not core.sync_many(paused_tools, pcfg, pcfg.playlists, False, True, ui_p, st_p)
+        errs = [t for k, t in ui_p.lines if k == "err"]
+        warns = [t for k, t in ui_p.lines if k == "warn"]
+        assert sum("paused song look-ups" in t for t in errs) == 1, errs
+        assert not any("code 75" in t for t in errs), errs
+        assert sum("look-ups are paused until" in t for t in warns) == 2, warns
+        assert [t for t in errs if t.startswith("Not synced:")] == ["Not synced: One", "Not synced: Two",
+                                                                    "Not synced: Three"], errs
+        assert core.use_own_finder(core.AppSettings(slow_until=st_p.slow_until))  # Automatic: own finder all day
+
+        ui_a = RecordingUI()
+        st_a = core.AppSettings(lookup="auto")
+        st_a.save = lambda: None
+        os.environ[core.ENV_DIRECT] = json.dumps([sys.executable, str(HERE / "fake_direct.py")])
+        core.fetch_embed = lambda pid, cached=True: ([t["id"] for t in tl], [dict(t) for t in tl])
+        assert core.sync_many(paused_tools, pcfg, pcfg.playlists, False, True, ui_a, st_a)
+        texts = [t for _, t in ui_a.lines]
+        assert sum("paused song look-ups" in t for t in texts) == 1, texts
+        assert any("finds the songs itself this time" in t for t in texts), texts
+        assert [t for k, t in ui_a.lines if k == "ok" and t.startswith("Synced:")] == [
+            "Synced: One", "Synced: Two", "Synced: Three"], ui_a.lines
+    finally:
+        core.prefetch_track_ids = real_prefetch
+        core.fetch_embed = real_embed
+        os.environ.pop(core.ENV_DIRECT, None)
+    print("[ok] Spotify pauses: explained once, API-only skips the rest, Automatic finds songs itself")
 
     # Updater: versions, manifest checks, pulling the app out of a .deb
     import io

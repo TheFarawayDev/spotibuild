@@ -1160,9 +1160,16 @@ class Toast:
         draw_icon(mark, icon_check if color == TOAST_INFO else icon_alert, px(11), px(11), px(14), "#ffffff", color)
         texts = tk.Frame(self.frame, bg=color)
         texts.pack(side="left")
-        label(texts, title, font=F["bold"], fg="#ffffff").pack(anchor="w")
+        # never wider than the panel it floats over (it's narrower while Activity is open)
+        try:
+            app.root.update_idletasks()
+            room = app.main.winfo_width() - px(40) - px(64) - (px(130) if action else 0)
+        except tk.TclError:
+            room = px(360)
+        wrap = max(px(160), min(px(360), room))
+        label(texts, title, font=F["bold"], fg="#ffffff", wraplength=wrap).pack(anchor="w")
         if body:
-            label(texts, body, font=F["small"], fg="#f2f2f2", wraplength=px(360)).pack(anchor="w")
+            label(texts, body, font=F["small"], fg="#f2f2f2", wraplength=wrap).pack(anchor="w")
         if action:
             text, fn = action
             PillButton(self.frame, text, lambda: (self.close(), fn()), kind="secondary", size="sm",
@@ -2431,6 +2438,7 @@ class ActivityPanel(Rounded):
         self.app = app
         self.entries: list[dict] = []   # time, kind, text, raw lines, count of the same problem…
         self.dropped = 0                # entries removed so far (keeps line ids unique)
+        self.in_summary = False
         self.filter = "All"
         self.unseen_problems = 0
         self.icons = {}
@@ -2502,8 +2510,11 @@ class ActivityPanel(Rounded):
 
         kind, text = self.classify(text, tag)
         now = datetime.now().strftime("%H:%M")
+        if kind in ("session", "header"):
+            self.in_summary = kind == "header" and text in ("Summary", "Cancelled")
         entry = {"id": len(self.entries) + self.dropped, "t": now, "kind": kind, "text": text, "raw": [text],
-                 "count": 1, "key": "", "songs": [], "mt": _time.monotonic()}
+                 "count": 1, "key": "", "songs": [], "mt": _time.monotonic(),
+                 "summary": self.in_summary}  # the recap at the end repeats problems already counted
         if kind in ("warn", "err"):
             key, song, reason, advice = core.friendly_problem(text)
             if key:
@@ -2511,6 +2522,10 @@ class ActivityPanel(Rounded):
                     return
                 entry.update(key=key, songs=[song] if song else [], reason=reason, advice=advice,
                              text=core.problem_text(reason, advice, [song] if song else [], 1))
+            else:  # the very same message again in this sync: count it instead of repeating it
+                if self.merge_problem(kind, "same:" + text, "", text, text, ""):
+                    return
+                entry.update(key="same:" + text, reason=text, advice="", base=text)
         self.entries.append(entry)
         if len(self.entries) > 4000:
             self.dropped += 1000
@@ -2518,7 +2533,7 @@ class ActivityPanel(Rounded):
             self.render()
         elif self.matches(kind):
             self.write(entry)
-        if kind in ("warn", "err") and not self.app.log_visible and self.app.busy:
+        if kind in ("warn", "err") and not entry["summary"] and not self.app.log_visible and self.app.busy:
             self.unseen_problems += 1
         self.update_summary()
 
@@ -2533,7 +2548,7 @@ class ActivityPanel(Rounded):
             if e["kind"] not in ("warn", "err") or not e["key"]:
                 continue
             # spotDL often follows a specific YouTube error with a generic one for the same song
-            if key == "dl" and e["key"] != "dl" and now - e["mt"] < 3:
+            if key == "dl" and e["key"] not in ("dl",) and not e["key"].startswith("same:") and now - e["mt"] < 3:
                 e["raw"].append(raw)
                 return True
             if e["key"] == key and e["kind"] == kind:
@@ -2543,7 +2558,10 @@ class ActivityPanel(Rounded):
                 if song and song not in e["songs"]:
                     e["songs"].append(song)
                 e["raw"].append(raw)
-                e["text"] = core.problem_text(e["reason"], e["advice"], e["songs"], e["count"])
+                if e.get("base"):
+                    e["text"] = f"{e['base']}  (×{e['count']})"
+                else:
+                    e["text"] = core.problem_text(e["reason"], e["advice"], e["songs"], e["count"])
                 self.rewrite(e)
                 if not self.app.log_visible and self.app.busy:
                     self.unseen_problems += 1
@@ -2625,7 +2643,7 @@ class ActivityPanel(Rounded):
 
     def update_summary(self) -> None:
         songs = sum(1 for e in self.entries if e["kind"] == "song")
-        problems = sum(e["count"] for e in self.entries if e["kind"] in ("warn", "err"))
+        problems = sum(e["count"] for e in self.entries if e["kind"] in ("warn", "err") and not e["summary"])
         parts = []
         if songs:
             parts.append(f"{songs} song{'s' if songs != 1 else ''} downloaded")
@@ -2642,7 +2660,7 @@ class ActivityPanel(Rounded):
                 lines.append(f"\n== {e['text']} ==")
                 continue
             lines.append(f"{e['t']}  {e['text']}")
-            if e["key"]:  # the original messages, for anyone digging into a problem
+            if e["key"] and not e["key"].startswith("same:"):  # the original messages, for digging in
                 lines += [f"        {r}" for r in e["raw"]]
         return "\n".join(lines)
 
@@ -2850,6 +2868,7 @@ class App:
         self.hover_row = ""
         self.banner_color = "#1f3f7a"
         self.syncing_now: Optional[tuple[str, str]] = None  # the playlist being synced
+        self.result_status: Optional[tuple] = None  # (drive, title, detail) of the last sync
         self.updates = Updates(self)
 
         self.build()
@@ -3325,6 +3344,16 @@ class App:
             self.activity_light.set(T.warn)
         else:
             self.activity_light.set(T.faint)
+
+    def use_own_finder_now(self) -> None:
+        """Switch Finding songs to Automatic and sync again (after a long Spotify pause)."""
+        self.settings.lookup = "auto"
+        try:
+            self.settings.save()
+        except OSError:
+            pass
+        self.log("Finding songs is now set to Automatic (Settings › This computer).", "info")
+        self.start_sync(None)
 
     def mark_syncing(self, playlist: Optional[core.Playlist]) -> None:
         """'Syncing now' in the playlist's row; the one before it reads 'Just now'."""
@@ -3991,6 +4020,9 @@ class App:
         elif not self.cfg.playlists:
             self.set_status(self.drive_name(self.cfg.root))
             self.set_detail("Add a playlist to get started")
+        elif self.result_status and self.result_status[0] == self.cfg.root:
+            self.set_status(self.result_status[1])  # how the last sync went stays until the next one
+            self.set_detail(self.result_status[2])
         else:
             self.set_status(self.drive_name(self.cfg.root))
             self.set_detail("Ready to sync")
@@ -4117,6 +4149,7 @@ class App:
             return
         self.busy = True
         self.automatic = automatic
+        self.result_status = None
         self.new_songs = 0
         self.sync_ui = GuiUI(self)
         self.update_buttons()
@@ -4139,6 +4172,7 @@ class App:
         self.run_bg(work, self.sync_finished)
 
     def sync_finished(self, success) -> None:
+        paused = getattr(self.sync_ui, "spotify_paused", None)
         cancelled = bool(self.sync_ui and self.sync_ui.cancelled)
         self.busy = False
         self.syncing_now = None
@@ -4156,19 +4190,32 @@ class App:
         self.update_activity_button()
         self.now_art.configure(image=self.icon_small)
         if cancelled:
-            self.set_status("Sync stopped")
-            self.set_detail("Sync again to pick up where it left off")
+            result = ("Sync stopped",
+                      "Sync again to pick up where it left off")
         elif success:
-            self.set_status(f"Synced {lists}")
-            self.set_detail(f"{songs} · eject before unplugging" if self.can_eject() else songs)
+            result = (f"Synced {lists}",
+                      f"{songs} · eject before unplugging" if self.can_eject() else songs)
             if self.new_songs or not self.automatic:
                 Toast(self, "Auto-sync finished" if self.automatic else "Sync finished", f"{songs} · {lists}")
+        elif paused and self.settings.lookup == "spotify":
+            # Spotify paused its API for hours and this computer only uses that: offer the other way
+            when = core.clock_time(paused)
+            result = ("Spotify paused look-ups",
+                      f"Until {when} · see Activity")
+            self.show_log(True)
+            Toast(self, f"Spotify paused look-ups until {when}",
+                  "SpotiBuild can find the songs itself in the meantime (Spotify's public page + YouTube Music).",
+                  TOAST_WARN, seconds=14, action=("Use it now", self.use_own_finder_now))
         else:
-            self.set_status("Finished with problems")
-            self.set_detail("Some songs couldn't be downloaded · see Activity")
+            result = ("Finished with problems",
+                      "Some songs couldn't be downloaded · see Activity")
             self.show_log(True)
             Toast(self, "Sync finished with problems", "Some songs couldn't be downloaded. See Activity.",
                   TOAST_WARN)
+        # shown now and kept (refreshes don't replace it) until the next sync
+        self.result_status = (self.cfg.root, *result) if self.cfg else None
+        self.set_status(result[0])
+        self.set_detail(result[1])
         self.left_count.configure(text="")
         self.right_count.configure(text="")
         self.pct.configure(text="")
