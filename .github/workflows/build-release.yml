@@ -341,8 +341,8 @@ jobs:
           if-no-files-found: error
 
   # The Linux installers on clean installs of common distros. The Debian 12/13 runs
-  # mirror a Chromebook's Linux environment: double-clicking the .deb there runs the
-  # same apt install, then the app's Setup & tools installs spotDL.
+  # mirror a Chromebook's Linux environment, installed the way Chromebooks now do it
+  # (ChromeOS 145+ dropped double-click installs): the one-line install-linux.sh.
   linux-compat:
     name: ${{ matrix.name }}
     needs: linux-packages
@@ -371,7 +371,10 @@ jobs:
       - name: Install the package
         run: |
           set -e
-          if [ "${{ matrix.rpm }}" = "true" ]; then dnf install -y "./pkgs/SpotiBuild-Linux-${{ matrix.arch }}.rpm"
+          if [ "${{ matrix.chromebook }}" = "true" ]; then
+            (cd pkgs && sha256sum SpotiBuild-Linux-* > SHA256SUMS.txt)
+            SPOTIBUILD_INSTALL_FROM=pkgs sh packaging/linux/install.sh
+          elif [ "${{ matrix.rpm }}" = "true" ]; then dnf install -y "./pkgs/SpotiBuild-Linux-${{ matrix.arch }}.rpm"
           else DEBIAN_FRONTEND=noninteractive apt-get install -y -q "./pkgs/SpotiBuild-Linux-${{ matrix.arch }}.deb"; fi
           test -x /usr/bin/spotibuild
           test -f /usr/share/applications/spotibuild.desktop
@@ -382,7 +385,7 @@ jobs:
         if: matrix.chromebook
         run: |
           command -v ffmpeg && command -v pipx
-          pipx install spotdl
+          pipx list | grep -q spotdl || pipx install spotdl   # the install script usually did it already
           spotibuild --check --no-color
       - name: Updates itself
         run: python3 tests/update_test.py /usr/bin/spotibuild "pkgs/SpotiBuild-Linux-${{ matrix.arch }}.deb" linux-${{ matrix.arch }} "$HOME/.local/share/SpotiBuild/app/SpotiBuild"
@@ -439,6 +442,7 @@ jobs:
           sed -i "s/^VERSION = .*/VERSION = \"${{ needs.plan.outputs.version }}\"/" playlist_drive_sync.py
           python tools/make_manifest.py out "${{ needs.plan.outputs.tag }}"
           (cd out && sha256sum SpotiBuild-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          cp packaging/linux/install.sh out/install-linux.sh   # the one-line Linux/Chromebook installer
           ls -la out
           test "$(ls out/SpotiBuild-* | wc -l)" -eq 7 || { echo "::error::Expected 7 installers"; exit 1; }
           python - <<'PY'
@@ -470,10 +474,16 @@ jobs:
             | Windows 10/11 | `SpotiBuild-Setup-Windows.exe` | Open it and click **Install**. If SmartScreen appears: **More info → Run anyway**. |
             | Mac with Apple chip (M1–M4) | `SpotiBuild-macOS-AppleSilicon.dmg` | Open it and drag SpotiBuild into Applications. First launch: right-click the app → **Open**. |
             | Mac with Intel chip | `SpotiBuild-macOS-Intel.dmg` | Same as above. |
-            | Chromebook | `SpotiBuild-Linux-x64.deb` (most) or `SpotiBuild-Linux-arm64.deb` (ARM) | Turn on Linux in Settings, then double-click the file → **Install with Linux**. |
-            | Ubuntu, Debian, Mint | `SpotiBuild-Linux-x64.deb` | Double-click it, or `sudo apt install ./SpotiBuild-Linux-x64.deb` |
+            | Chromebook | nothing to download | Turn on Linux (Settings › About ChromeOS › Developers), open **Terminal** and paste the command below. |
+            | Ubuntu, Debian, Mint | `SpotiBuild-Linux-x64.deb` | The command below, double-click the file, or `sudo apt install ./SpotiBuild-Linux-x64.deb` |
             | Fedora, openSUSE | `SpotiBuild-Linux-x64.rpm` | `sudo dnf install ./SpotiBuild-Linux-x64.rpm` |
             | Raspberry Pi (64-bit) and other ARM Linux | `SpotiBuild-Linux-arm64.deb` / `.rpm` | As above. |
+
+            **Chromebooks and Linux, one line** (picks the right package, checks it, installs FFmpeg and spotDL too):
+            ```
+            curl -fsSL https://github.com/TheFarawayDev/spotibuild/releases/latest/download/install-linux.sh | sh
+            ```
+            ChromeOS 145 and newer no longer installs `.deb` files by double-clicking them, so use the command above (or `sudo apt install ./SpotiBuild-Linux-x64.deb` in Terminal after moving the file into **Linux files**). To uninstall: `sudo apt remove spotibuild`.
 
             Every installer is all-in-one: on first launch SpotiBuild sets up spotDL, FFmpeg and Deno for you (**Set up everything**).
             From this version on, SpotiBuild **updates itself**: new versions download in the background and install when you restart it.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes the Linux installers from a built SpotiBuild binary:
-#   SpotiBuild-Linux-<arch>.deb   Debian, Ubuntu, Mint, Chromebooks (double-click → Install with Linux)
+#   SpotiBuild-Linux-<arch>.deb   Debian, Ubuntu, Mint, Chromebooks (via install.sh: ChromeOS 145+ has no double-click install)
 #   SpotiBuild-Linux-<arch>.rpm   Fedora, openSUSE (only when fpm is available)
 # Usage: packaging/linux/build_packages.sh <binary> <version> <x64|arm64> <out dir>
 set -euo pipefail

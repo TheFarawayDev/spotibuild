@@ -166,9 +166,14 @@ def main() -> int:
     (fake / "removable" / "MP3PLAYER").mkdir(parents=True)
     (fake / "MyFiles" / "Downloads").mkdir(parents=True)
     core.CHROMEOS_REMOVABLE, core.CHROMEOS_MYFILES = fake / "removable", fake / "MyFiles"
+    core.BAGUETTE_REMOVABLE, core.BAGUETTE_MYFILES = fake / "shared-removable", fake / "shared-MyFiles"
     found = list(core._chromeos_shared())
     assert found[0][1:] == ("MP3PLAYER", "USB drive") and found[1][2] == "shared folder", found
-    print("[ok] Chromebook shared USB drives are detected")
+    # ChromeOS 147+ ("Baguette") shares drives under /mnt/shared instead
+    (fake / "shared-removable" / "AGP-U5PL").mkdir(parents=True)
+    found = list(core._chromeos_shared())
+    assert ("AGP-U5PL", "USB drive") in [f[1:] for f in found], found
+    print("[ok] Chromebook shared USB drives are detected (Crostini and Baguette)")
 
     # MP3 players (AGPTEK etc.): device profile, play order, album art
     cfg_p = core.DriveConfig(root=work)

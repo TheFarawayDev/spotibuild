@@ -37,15 +37,22 @@ Grab the installer for your computer from the [Releases](../../releases) page:
 |---|---|---|
 | Windows 10/11 | `SpotiBuild-Setup-Windows.exe` | Open it and click **Install** (per user, no admin rights) |
 | Mac (M1–M4) / Mac (Intel) | `SpotiBuild-macOS-AppleSilicon.dmg` / `SpotiBuild-macOS-Intel.dmg` | Drag SpotiBuild into Applications |
-| Chromebook | `SpotiBuild-Linux-x64.deb` (most) / `SpotiBuild-Linux-arm64.deb` (ARM) | Double-click → **Install with Linux** |
-| Ubuntu, Debian, Mint | `SpotiBuild-Linux-x64.deb` | Double-click, or `sudo apt install ./SpotiBuild-Linux-x64.deb` |
+| Chromebook | nothing to download | Paste the one-line command below into **Terminal** |
+| Ubuntu, Debian, Mint | `SpotiBuild-Linux-x64.deb` | The command below, double-click, or `sudo apt install ./SpotiBuild-Linux-x64.deb` |
 | Fedora, openSUSE | `SpotiBuild-Linux-x64.rpm` | `sudo dnf install ./SpotiBuild-Linux-x64.rpm` |
 | Raspberry Pi (64-bit) | `SpotiBuild-Linux-arm64.deb` | As above |
 
+**Chromebooks and Linux, one line** (in Terminal; it picks the right package, checks it, and installs
+FFmpeg and spotDL too):
+
+```
+curl -fsSL https://github.com/TheFarawayDev/spotibuild/releases/latest/download/install-linux.sh | sh
+```
+
 Every installer is all-in-one: SpotiBuild then sets up spotDL, FFmpeg and Deno (**Set up everything**
 in Setup & tools; the Windows installer starts it for you). To uninstall: Windows → Settings › Apps;
-macOS → drag the app to the Trash; Linux → remove the `spotibuild` package (Chromebook: right-click
-SpotiBuild in the launcher → Uninstall).
+macOS → drag the app to the Trash; Linux and Chromebooks → `sudo apt remove spotibuild`
+(Fedora: `sudo dnf remove spotibuild`).
 
 **Updates are automatic** (from 1.8.0): SpotiBuild checks GitHub a few times a day, downloads the new
 version in the background, checks its SHA-256 and test-runs it, then offers **Restart** (it also
@@ -56,8 +63,12 @@ installs when you close the app, and never in the middle of a sync). Settings �
 Settings from MusicDriveSync (the app's earlier name) are carried over automatically, and drives
 set up with it keep working: the per-drive file is still `.music_drive_sync.json`.
 
-**Chromebooks**: turn on Linux in Settings › Advanced › Developers, install the `.deb`, and share USB
-drives with Linux from the Files app (right-click the drive → Share with Linux).
+**Chromebooks**: turn on Linux in Settings › About ChromeOS › Developers, open the **Terminal** app and
+run the one-line command above, then share your USB drive or MP3 player with Linux from the Files app
+(right-click it → Share with Linux). ChromeOS 145 and newer no longer installs `.deb` files by
+double-clicking them in Files ("Install with Linux" was removed with the move to the new Linux
+environment, Baguette), so the terminal is the way in. Drives shared under both the older
+`/mnt/chromeos` and the newer `/mnt/shared` locations are found.
 
 ## Make a release
 

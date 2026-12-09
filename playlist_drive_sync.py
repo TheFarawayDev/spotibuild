@@ -75,6 +75,7 @@ LOOKUP_MODES = {
 
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.8.5", "Backwash", "Chromebooks: one-line install for ChromeOS 145+, drives found on the new Linux (Baguette)"),
     ("1.8.4", "Slack Water", "Handles a day-long Spotify pause: own finder takes over, explained once, one-click switch"),
     ("1.8.3", "Estuary", "Activity explains download problems in plain words and groups repeats; clearer progress"),
     ("1.8.2", "Wellspring", "Smoother animations: every frame is drawn ahead, so windows never glitch while they move"),
@@ -107,7 +108,7 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.8.4"  # the release workflow stamps this from the git tag
+VERSION = "1.8.5"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -118,12 +119,16 @@ CONFIG_VERSION = 1
 IS_WINDOWS = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")
-# ChromeOS runs Linux apps in a Debian container ("Crostini").
-IS_CHROMEOS = IS_LINUX and (Path("/dev/.cros_milestone").exists()
-                            or Path("/opt/google/cros-containers").exists())
+# ChromeOS runs Linux apps in a Debian container ("Crostini") or, from ChromeOS 147,
+# a Debian virtual machine ("Baguette"), which shares drives under /mnt/shared instead.
+IS_CHROMEOS = IS_LINUX and any(Path(p).exists() for p in (
+    "/dev/.cros_milestone", "/opt/google/cros-containers", "/etc/apt/sources.list.d/cros.list",
+    "/mnt/chromeos", "/mnt/shared/MyFiles", "/mnt/shared/removable"))
 FROZEN = getattr(sys, "frozen", False)   # True inside a PyInstaller binary
 CHROMEOS_REMOVABLE = Path("/mnt/chromeos/removable")   # USB drives shared with Linux
 CHROMEOS_MYFILES = Path("/mnt/chromeos/MyFiles")       # Chromebook "My files" folders shared with Linux
+BAGUETTE_REMOVABLE = Path("/mnt/shared/removable")     # the same, on ChromeOS's newer Linux
+BAGUETTE_MYFILES = Path("/mnt/shared/MyFiles")
 
 # Hide the console window of child processes when we read their output.
 NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
@@ -881,18 +886,20 @@ def _linux_mounts() -> Iterable[tuple[str, str, str]]:
 def _chromeos_shared() -> Iterable[tuple[str, str, str]]:
     """On a Chromebook, USB drives and folders appear only after you
     right-click them in Files and choose "Share with Linux"."""
-    try:
-        for path in sorted(CHROMEOS_REMOVABLE.iterdir()):
-            if path.is_dir():
-                yield str(path), path.name, "USB drive"
-    except OSError:
-        pass
-    try:
-        for path in sorted(CHROMEOS_MYFILES.iterdir()):
-            if path.is_dir():
-                yield str(path), f"My files › {path.name}", "shared folder"
-    except OSError:
-        pass
+    for base in (CHROMEOS_REMOVABLE, BAGUETTE_REMOVABLE):
+        try:
+            for path in sorted(base.iterdir()):
+                if path.is_dir():
+                    yield str(path), path.name, "USB drive"
+        except OSError:
+            pass
+    for base in (CHROMEOS_MYFILES, BAGUETTE_MYFILES):
+        try:
+            for path in sorted(base.iterdir()):
+                if path.is_dir():
+                    yield str(path), f"My files › {path.name}", "shared folder"
+        except OSError:
+            pass
 
 
 def _mac_volumes() -> Iterable[tuple[str, str, str]]:
@@ -913,7 +920,8 @@ def detect_drives() -> list[Drive]:
         elif IS_MAC:
             raw = list(_mac_volumes())
         elif IS_CHROMEOS:
-            raw = list(_chromeos_shared()) + [m for m in _linux_mounts() if not m[0].startswith("/mnt/chromeos")]
+            raw = list(_chromeos_shared()) + [m for m in _linux_mounts()
+                                              if not m[0].startswith(("/mnt/chromeos", "/mnt/shared"))]
         elif IS_LINUX:
             raw = list(_linux_mounts())
         else:
