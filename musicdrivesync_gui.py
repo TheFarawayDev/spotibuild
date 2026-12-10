@@ -508,7 +508,7 @@ class WindowChrome:
         """Move/resize the window with painting held back until everything inside has
         been laid out, then paint once: Windows otherwise repaints every part of the
         window several times over while Tk re-arranges it."""
-        hwnd = self.hwnd
+        hwnd = self.root.winfo_id() if self.hwnd else 0  # the inside of the window, not its frame
         frozen = False
         if hwnd and "x" in geometry and self.freeze:
             try:
@@ -3282,6 +3282,19 @@ class App:
             if user32 and hwnd:
                 user32.ShowWindow(hwnd, cmd)
 
+        def area(whole=False):
+            if self.chrome:
+                return self.chrome.monitor_work_area(whole)[2:]
+            return None
+
+        before: dict = {}  # step name -> window size just before it ran
+        # what size the window must be after each step (checked with the custom title bar)
+        expect = {"maximize (title bar)": lambda: area(), "fullscreen on (F11)": lambda: area(True),
+                  "fullscreen while maximized": lambda: area(True),
+                  "restore (title bar)": lambda: before["maximize (title bar)"],
+                  "fullscreen off (Esc)": lambda: before["fullscreen on (F11)"],
+                  "medium": lambda: (1100, 720)}
+
         steps = [("maximize (title bar)", lambda: self.chrome.toggle_maximize() if self.chrome else
                   root.state("zoomed") if IS_WINDOWS else root.attributes("-zoomed", True)),
                  ("restore (title bar)", lambda: self.chrome.toggle_maximize() if self.chrome else
@@ -3341,6 +3354,7 @@ class App:
 
                 prof = cProfile.Profile()
                 prof.enable()
+            before[name] = (root.winfo_width(), root.winfo_height())
             t = _time.perf_counter()
             try:
                 action()
@@ -3356,6 +3370,11 @@ class App:
                         profile.append(buf.getvalue())
                 ms = round((_time.perf_counter() - t) * 1000)
                 results.append([name, ms, root.winfo_width(), root.winfo_height()])
+                want = expect.get(name)
+                want = want() if (want and self.chrome) else None
+                if want and (abs(root.winfo_width() - want[0]) > 2 or abs(root.winfo_height() - want[1]) > 2):
+                    self.errors.append(f"'{name}': window is {root.winfo_width()}x{root.winfo_height()}, "
+                                       f"should be {want[0]}x{want[1]}")
                 limit = 40 * 250 if "x40" in name else 6 * 400 if "x6" in name else 1500
                 if ms > limit:  # (a cloud test machine draws without a graphics card: generous limits)
                     self.errors.append(f"'{name}' took {ms} ms")
