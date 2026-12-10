@@ -96,6 +96,8 @@ jobs:
         run: python tests/gui_test.py
       - name: Window stress test - maximize, fullscreen, minimize, resizes (Windows)
         if: runner.os == 'Windows'
+        env:
+          MDS_STRESS_PROFILE: "1"
         run: python tests/stress_test.py
       - name: Window test (Linux, virtual display, with and without animations)
         if: runner.os == 'Linux'

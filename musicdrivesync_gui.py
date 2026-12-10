@@ -3242,7 +3242,7 @@ class App:
         to $MDS_STRESS_LOG; anything slow or broken is recorded as an error."""
         import time as _time
 
-        root, results = self.root, []
+        root, results, profile = self.root, [], []
         hwnd = (self.chrome.hwnd if self.chrome else 0) or 0
         user32 = None
         if IS_WINDOWS:
@@ -3296,20 +3296,36 @@ class App:
                 except tk.TclError:
                     alive = False
                 summary = {"steps": results, "alive": alive, "errors": len(self.errors),
-                           "messages": [e.strip().splitlines()[-1] for e in self.errors][:10]}
+                           "messages": [e.strip().splitlines()[-1] for e in self.errors][:10],
+                           "profile": profile}
                 out = os.environ.get("MDS_STRESS_LOG")
                 if out:
                     try:
                         Path(out).write_text(json.dumps(summary, indent=1), encoding="utf-8")
                     except OSError:
                         pass
-                sys.stderr.write(f"STRESS {json.dumps(summary)}\n")
+                sys.stderr.write(f"STRESS {json.dumps({k: v for k, v in summary.items() if k != 'profile'})}\n")
                 return
             name, action = steps[i]
+            prof = None
+            if os.environ.get("MDS_STRESS_PROFILE") and name.startswith("rapid"):
+                import cProfile
+
+                prof = cProfile.Profile()
+                prof.enable()
             t = _time.perf_counter()
             try:
                 action()
                 root.update()
+                if prof:
+                    import io
+                    import pstats
+
+                    prof.disable()
+                    for order in ("tottime", "cumulative"):
+                        buf = io.StringIO()
+                        pstats.Stats(prof, stream=buf).sort_stats(order).print_stats(30)
+                        profile.append(buf.getvalue())
                 ms = round((_time.perf_counter() - t) * 1000)
                 results.append([name, ms, root.winfo_width(), root.winfo_height()])
                 if ms > 1500:

@@ -56,6 +56,8 @@ def main() -> int:
     print("alive:", summary["alive"], " errors:", summary["errors"])
     for m in summary.get("messages", []):
         print("   ✖", m)
+    for text in summary.get("profile", []):
+        print(text)
     failed = proc.returncode != 0 or not summary["alive"] or summary["errors"] \
         or any(s[1] == -1 for s in summary["steps"])
     if failed:
