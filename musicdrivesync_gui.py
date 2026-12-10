@@ -8,6 +8,7 @@ background thread; widgets are only touched on the Tk thread, via App.post().
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import queue
@@ -145,6 +146,10 @@ class Style:
     def __init__(self, root: tk.Tk):
         self.root = root
         scale = max(1.0, min(2.5, root.winfo_fpixels("1i") / 96.0)) if IS_WINDOWS else 1.0
+        try:  # tests: look the way a high-DPI Windows screen does
+            scale = float(os.environ.get("MDS_UI_SCALE") or scale)
+        except ValueError:
+            pass
         families = set(tkfont.families(root))
         ui = next((f for f in UI_FONTS if f in families), "TkDefaultFont")
         mono = next((f for f in MONO_FONTS if f in families), "TkFixedFont")
@@ -3123,6 +3128,91 @@ class App:
             if self.chrome:  # automated check: the window must have a taskbar button
                 root.after(max(500, int(smoke_test * 1000) - 1500), self.check_taskbar)
 
+    def stress_test(self) -> None:
+        """Automated runs (MDS_STRESS=1): put the window through everything people do to it —
+        maximize / restore (own title bar and Windows' own, e.g. Win+Up or snapping), true
+        fullscreen, minimize, quick resizes, the Activity panel — timing each step. Results go
+        to $MDS_STRESS_LOG; anything slow or broken is recorded as an error."""
+        import time as _time
+
+        root, results = self.root, []
+        hwnd = (self.chrome.hwnd if self.chrome else 0) or 0
+        user32 = None
+        if IS_WINDOWS:
+            try:
+                import ctypes
+
+                user32 = ctypes.windll.user32
+                hwnd = hwnd or user32.GetParent(root.winfo_id())
+            except Exception:
+                user32 = None
+
+        def show(cmd):
+            if user32 and hwnd:
+                user32.ShowWindow(hwnd, cmd)
+
+        steps = [("maximize (title bar)", lambda: self.chrome.toggle_maximize() if self.chrome else
+                  root.state("zoomed") if IS_WINDOWS else root.attributes("-zoomed", True)),
+                 ("restore (title bar)", lambda: self.chrome.toggle_maximize() if self.chrome else
+                  root.state("normal") if IS_WINDOWS else root.attributes("-zoomed", False)),
+                 ("maximize (Windows, Win+Up)", lambda: show(3)),
+                 ("restore (Windows)", lambda: show(9)),
+                 ("fullscreen on", lambda: root.attributes("-fullscreen", True)),
+                 ("fullscreen off", lambda: root.attributes("-fullscreen", False)),
+                 ("activity open", lambda: self.show_log(True)),
+                 ("maximize with activity", lambda: self.chrome.toggle_maximize() if self.chrome else None),
+                 ("restore with activity", lambda: self.chrome.toggle_maximize() if self.chrome else None),
+                 ("minimize", lambda: show(6)),
+                 ("restore from minimized", lambda: show(9)),
+                 ("double-click maximize x6", lambda: [self.chrome.toggle_maximize() or root.update()
+                                                       for _ in range(6)] if self.chrome else None),
+                 ("fullscreen while maximized", lambda: (self.chrome and self.chrome.toggle_maximize(),
+                                                         root.attributes("-fullscreen", True))),
+                 ("leave fullscreen", lambda: (root.attributes("-fullscreen", False),
+                                               self.chrome and self.chrome.maximized
+                                               and self.chrome.toggle_maximize())),
+                 ("rapid resizes x40", lambda: [root.geometry(f"{700 + (k * 97) % 1400}x{500 + (k * 61) % 700}")
+                                                or root.update() for k in range(40)]),
+                 ("sync running, maximize", lambda: (self.sync_button(), self.chrome
+                                                     and self.chrome.toggle_maximize())),
+                 ("sync running, restore", lambda: self.chrome and self.chrome.toggle_maximize()),
+                 ("small", lambda: root.geometry("700x520")),
+                 ("big", lambda: root.geometry(f"{root.winfo_screenwidth() - 40}x{root.winfo_screenheight() - 80}+0+0")),
+                 ("activity closed", lambda: self.show_log(False)),
+                 ("medium", lambda: root.geometry("1100x720"))]
+
+        def run(i=0):
+            if i >= len(steps):
+                try:
+                    alive = bool(root.winfo_exists()) and root.winfo_viewable()
+                except tk.TclError:
+                    alive = False
+                summary = {"steps": results, "alive": alive, "errors": len(self.errors),
+                           "messages": [e.strip().splitlines()[-1] for e in self.errors][:10]}
+                out = os.environ.get("MDS_STRESS_LOG")
+                if out:
+                    try:
+                        Path(out).write_text(json.dumps(summary, indent=1), encoding="utf-8")
+                    except OSError:
+                        pass
+                sys.stderr.write(f"STRESS {json.dumps(summary)}\n")
+                return
+            name, action = steps[i]
+            t = _time.perf_counter()
+            try:
+                action()
+                root.update()
+                ms = round((_time.perf_counter() - t) * 1000)
+                results.append([name, ms, root.winfo_width(), root.winfo_height()])
+                if ms > 1500:
+                    self.errors.append(f"'{name}' took {ms} ms")
+            except Exception as exc:
+                results.append([name, -1, str(exc)])
+                self.errors.append(f"'{name}' failed: {exc}")
+            root.after(450, lambda: run(i + 1))
+
+        run()
+
     def check_taskbar(self) -> None:
         if self.chrome and not self.chrome.taskbar_ok():
             self.errors.append("The window has no taskbar button")
@@ -3665,6 +3755,8 @@ class App:
         self.root.after(4000, self.auto_rescan)
         self.root.after(1000, self.tick)
         self.updates.start()
+        if self.smoke_test and os.environ.get("MDS_STRESS"):
+            self.root.after(2500, self.stress_test)
         if self.smoke_test and os.environ.get("MDS_DEMO_DIALOG"):
             self.root.after(1500, self.demo_dialog)
 
