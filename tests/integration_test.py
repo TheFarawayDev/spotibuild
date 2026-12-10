@@ -111,6 +111,21 @@ def main() -> int:
                                           b"Music\\Road_ Trip\\Artist - Song 1.mp3"], raw
         assert not list((drive / "Music" / "Road_ Trip").glob("*.m3u8")), "spotDL's .m3u8 shows 'no data'"
         step("--device mp3player: player settings, playlist file the player can open, files kept")
+
+        # A YouTube playlist from the terminal, through the same helper (faked here)
+        yt = "https://www.youtube.com/playlist?list=PLintegration01"
+        env["MUSICDRIVESYNC_LIST"] = env["MUSICDRIVESYNC_DIRECT"] = json.dumps([sys.executable, str(HERE / "fake_media.py")])
+        env["FAKE_MEDIA"] = json.dumps({yt: {"single": False, "title": "Tube Mix", "entries": [
+            {"id": "aaaaaaaaaaa", "url": "https://www.youtube.com/watch?v=aaaaaaaaaaa", "title": "Song A",
+             "artist": "Band - Topic"},
+            {"id": "bbbbbbbbbbb", "url": "https://www.youtube.com/watch?v=bbbbbbbbbbb",
+             "title": "Other - Song B (Official Video)", "artist": "OtherVEVO"}]}})
+        run("--path", str(drive), "--add", yt + "&si=x", "--folder", "Tube Mix")
+        run("--path", str(drive), "--sync-all")
+        tube = sorted(p.name for p in (drive / "Music" / "Tube Mix").glob("*.mp3"))
+        assert tube == ["Band - Song A.mp3", "Other - Song B.mp3"], tube
+        assert (drive / "Tube Mix.m3u").is_file()
+        step("YouTube playlist added and synced from the terminal")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

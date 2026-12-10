@@ -25,6 +25,7 @@ from tkinter import font as tkfont
 from typing import Callable, Optional
 
 import playlist_drive_sync as core
+import musicdrivesync_sources as sources
 import musicdrivesync_update as updater
 import musicdrivesync_widgets as wg
 from musicdrivesync_icon import ICON_28, ICON_64, ICON_160
@@ -32,7 +33,7 @@ from musicdrivesync_widgets import (F, T, Dropdown, InputBox, PillButton, Progre
                                     Rounded, StatusLight, Tabs, ThinScrollbar, Toggle, blend, draw_icon,
                                     draw_round, icon_alert, icon_check, icon_chevron, icon_dots,
                                     icon_cross, icon_dot, icon_down, icon_download, icon_eject, icon_folder, icon_open,
-                                    icon_photo, icon_plus, icon_search,
+                                    icon_listadd, icon_photo, icon_plus, icon_search,
                                     icon_sliders, icon_stop, icon_sync, icon_usb, popup_menu, px)
 
 IS_WINDOWS = core.IS_WINDOWS
@@ -174,6 +175,14 @@ class Style:
                     font=F["label"], bordercolor=T.bg, lightcolor=T.bg, darkcolor=T.bg,
                     padding=(px(10), px(8)))
         s.map("Treeview.Heading", background=[("active", T.bg)], foreground=[("active", T.text)])
+        # compact lists inside dialogs (Make a playlist)
+        s.configure("Picker.Treeview", background=T.surface, fieldbackground=T.surface, foreground=T.text,
+                    rowheight=px(28), borderwidth=0, relief="flat", font=F["small"])
+        s.map("Picker.Treeview", background=[("selected", T.select)], foreground=[("selected", T.text)])
+        s.layout("Picker.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        s.configure("Picker.Treeview.Heading", background=T.surface, foreground=T.muted, relief="flat",
+                    font=F["label"], bordercolor=T.surface, lightcolor=T.surface, darkcolor=T.surface,
+                    padding=(px(8), px(5)))
         for orient, layout in (("Vertical", "ns"), ("Horizontal", "ew")):
             name = f"{orient}.TScrollbar"
             s.layout(name, [(f"{orient}.Scrollbar.trough", {"sticky": layout, "children": [
@@ -607,6 +616,8 @@ class Covers:
         if not self.ok:
             return None
         size = size or self.size
+        if playlist.kind == "custom":  # made on the player: the MP3-player tile
+            return wg.drive_tile("player", size, T.bg)
         pid = core.parse_playlist_id(playlist.url) or playlist.folder
         key = f"{pid}@{size}"
         if key in self.images:
@@ -620,7 +631,7 @@ class Covers:
                     return photo
             except OSError:
                 pass
-        if pid not in self.pending:
+        if pid not in self.pending and not playlist.kind:  # others bring their own folder.jpg
             self.pending.add(pid)
 
             def download():
@@ -1507,9 +1518,10 @@ class Dialog(tk.Toplevel):
         b.pack(side="right", padx=(px(8), 0))
         return b
 
-    def field_label(self, parent, text: str, first: bool = False) -> None:
-        label(parent, text, font=F["small_bold"], fg=T.text).pack(
-            fill="x", pady=(0 if first else px(14), px(6)))
+    def field_label(self, parent, text: str, first: bool = False) -> tk.Label:
+        widget = label(parent, text, font=F["small_bold"], fg=T.text)
+        widget.pack(fill="x", pady=(0 if first else px(14), px(6)))
+        return widget
 
     def cancel(self) -> None:
         self.result = None
@@ -1734,14 +1746,18 @@ class DriveSetupDialog(Dialog):
 
 
 class AddPlaylistDialog(Dialog):
+    """Paste a link: a Spotify, YouTube / YouTube Music or SoundCloud playlist gets its own
+    folder; a single song (YouTube video, SoundCloud track) joins a collection."""
+
     def __init__(self, app, cfg: core.DriveConfig):
-        super().__init__(app, "Add playlist", heading="Add a Spotify playlist",
-                         subtitle="In Spotify, open the playlist, choose ⋯ → Share → Copy link to "
-                                  "playlist, then paste it here.", width=480)
+        super().__init__(app, "Add music", heading="Add music",
+                         subtitle="Paste a link to a playlist or a song from Spotify, YouTube, "
+                                  "YouTube Music or SoundCloud.", width=480)
         self.cfg = cfg
-        self.field_label(self.body, "Playlist link", first=True)
+        self.field_label(self.body, "Link", first=True)
         self.url = tk.StringVar()
-        self.url_box = InputBox(self.body, self.url, width=52)
+        self.url_box = InputBox(self.body, self.url, width=52,
+                                placeholder="open.spotify.com/playlist/…  ·  youtube.com/…  ·  soundcloud.com/…")
         self.url_box.pack(fill="x")
 
         self.found = Rounded(self.body, fill=T.raised, radius=px(8), padx=px(10), pady=px(10))
@@ -1750,15 +1766,19 @@ class AddPlaylistDialog(Dialog):
         self.cover.pack(side="left")
         texts = tk.Frame(self.found, bg=T.raised)
         texts.pack(side="left", fill="x", padx=(px(12), 0))
-        self.found_title = label(texts, "Paste a link to see the playlist", font=F["bold"])
+        self.found_title = label(texts, "Paste a link to see what it is", font=F["bold"], wraplength=px(330))
         self.found_title.pack(anchor="w")
-        self.status = label(texts, " ", fg=T.muted, font=F["small"])
+        self.status = label(texts, " ", fg=T.muted, font=F["small"], wraplength=px(330))
         self.status.pack(anchor="w")
         self.cover_photo = None
         self.blank = app.covers.placeholder_at(px(56)) or tk.PhotoImage(width=px(56), height=px(56))
         self.cover.configure(image=self.blank)
 
-        self.field_label(self.body, "Folder name on the drive")
+        self.just_song = tk.BooleanVar(value=False)
+        self.just_song_toggle = Toggle(self.body, "Only this song", self.just_song,
+                                       sub="You opened a song inside a YouTube playlist.")
+        self.just_song.trace_add("write", lambda *a: self.on_url())
+        self.folder_label = self.field_label(self.body, "Folder name on the drive")
         self.folder = tk.StringVar()
         self.folder_box = InputBox(self.body, self.folder, width=52)
         self.folder_box.pack(fill="x")
@@ -1768,41 +1788,79 @@ class AddPlaylistDialog(Dialog):
         self.sync_now = tk.BooleanVar(value=True)
         Toggle(self.body, "Download it right away", self.sync_now).pack(anchor="w", pady=(px(16), 0))
 
-        self.ok = self.add_button("Add playlist", self.accept, "primary")
+        self.ok = self.add_button("Add", self.accept, "primary")
         self.add_button("Cancel", self.cancel)
         self.bind("<Return>", lambda e: self.accept())
-        self.playlist_id: Optional[str] = None
+        self.link: Optional[sources.Link] = None
+        self.single = False
         self.title_found: Optional[str] = None
         self._lookup_token = 0
+        self._last_url = None
         self.url.trace_add("write", lambda *a: self.on_url())
-        try:  # pre-fill from the clipboard when it holds a playlist link
+        try:  # pre-fill from the clipboard when it holds a link we can use
             clip = app.root.clipboard_get()
-            if core.parse_playlist_id(clip or ""):
+            if sources.parse_link(clip or ""):
                 self.url.set(clip.strip())
         except tk.TclError:
             pass
         self.on_url()
         self.url_box.focus_set()
 
+    # -- what was pasted --
     def on_url(self):
-        pid = core.parse_playlist_id(self.url.get())
-        self.playlist_id, self.title_found = pid, None
+        text = self.url_box.value() if hasattr(self, "url_box") else ""
+        link = sources.parse_link(text)
+        if link and link.song_url and self.just_song.get():
+            link = sources.parse_link(link.song_url)
+        key = (text, self.just_song.get())
+        if key == self._last_url:
+            return
+        self._last_url = key
+        self.link, self.title_found = link, None
         self._lookup_token += 1
         self.cover.configure(image=self.blank)
-        if not self.url.get().strip():
-            self.set_found("Paste a link to see the playlist", " ", T.muted)
+        original = sources.parse_link(text)
+        if original and original.song_url:
+            if not self.just_song_toggle.winfo_ismapped():
+                self.just_song_toggle.pack(anchor="w", pady=(px(12), 0), before=self.folder_label)
+        else:
+            self.just_song_toggle.pack_forget()
+        if not text.strip():
+            self.set_found("Paste a link to see what it is", " ", T.muted)
             self.ok.state(["disabled"])
             return
-        if not pid:
-            self.set_found("That isn't a playlist link yet", "Links look like open.spotify.com/playlist/…", T.warn)
+        if not link:
+            self.set_found("That link isn't one SpotiBuild can use yet",
+                           "Spotify playlists, YouTube and YouTube Music videos or playlists, "
+                           "and SoundCloud tracks, playlists or artists.", T.warn)
             self.ok.state(["disabled"])
             return
-        existing = core.find_existing(self.cfg, pid)
+        existing = sources.find_existing(self.cfg, link)
         if existing:
-            self.set_found("Already on this drive", f"In the folder “{existing.folder}”.", T.warn)
+            self.set_found("Already on this drive", f"In “{existing.name}”.", T.warn)
             self.ok.state(["disabled"])
             return
+        self.single = bool(link.single)
+        self.show_folder_field()
         self.ok.state(["!disabled"])
+        if link.kind == "spotify":
+            self.lookup_spotify(link)
+        else:
+            self.lookup_media(link)
+
+    def show_folder_field(self):
+        if self.single:
+            self.folder_label.configure(text="Add the song to")
+            if not self.folder_edited:
+                have = sources.collections(self.cfg)
+                self.folder.set(have[0].name if have else "Singles")
+            self.ok.configure(text="Add song")
+        else:
+            self.folder_label.configure(text="Folder name on the drive")
+            self.ok.configure(text="Add playlist")
+
+    def lookup_spotify(self, link):
+        pid = link.key
         if not self.folder_edited:
             self.folder.set(f"Playlist {pid[:8]}")
         self.set_found("Looking it up…", "Getting the name and cover from Spotify", T.muted)
@@ -1813,24 +1871,73 @@ class AddPlaylistDialog(Dialog):
             info["cover"] = core._http_get(info["image"]) if info.get("image") else None
             return info
 
-        self.app.run_bg(lookup, lambda info: self.got_title(token, info or {}))
+        def done(info):
+            if token != self._lookup_token or not self.winfo_exists():
+                return
+            info = info or {}
+            if info.get("cover"):
+                self.app.covers.remember(pid, info["cover"])
+            self.show_found(info.get("title"), "Spotify playlist · ready to add", info.get("cover"))
 
-    def got_title(self, token, info: dict):
-        if token != self._lookup_token or not self.winfo_exists():
+        self.app.run_bg(lookup, done)
+
+    def lookup_media(self, link):
+        if not self.folder_edited and not self.single:
+            self.folder.set(link.source)
+        if self.app.tools is None:
+            self.set_found(f"{link.source} {'song' if self.single else 'link'}",
+                           "Set up spotDL first (Setup & tools) so SpotiBuild can read it; "
+                           "you can add it now and it downloads after.", T.muted)
             return
-        title = info.get("title")
+        self.set_found("Looking it up…", f"Reading it from {link.source}", T.muted)
+        token = self._lookup_token
+        tools = self.app.tools
+
+        def lookup():
+            got = sources.lookup(tools, [link.url], timeout=90)
+            info = got[0] if got else {"error": "no answer"}
+            thumb = info.get("thumbnail") or next((e.get("thumbnail") for e in info.get("entries", [])
+                                                   if e.get("thumbnail")), None)
+            info["cover"] = core._http_get(thumb, limit=4_000_000) if thumb else None
+            return info
+
+        def done(info):
+            if token != self._lookup_token or not self.winfo_exists():
+                return
+            info = info or {}
+            if info.get("error"):
+                friendly = core.friendly_problem(info["error"])
+                self.set_found(f"Couldn't read this {link.source} link",
+                               friendly[2][:1].upper() + friendly[2][1:] + "." if friendly[0] else info["error"][:160],
+                               T.warn)
+                return
+            if info.get("single") is not None and bool(info["single"]) != self.single:
+                self.single = bool(info["single"])  # a short link turned out to be the other kind
+                self.show_folder_field()
+            n = len([e for e in info.get("entries", []) if not e.get("unavailable")])
+            if self.single:
+                entry = (info.get("entries") or [{}])[0]
+                title, artists = sources.clean_song(entry.get("title", ""), entry.get("artist", ""))
+                self.show_found(f"{', '.join(artists)} – {title}", f"{link.source} song · joins the collection below",
+                                info.get("cover"))
+            else:
+                self.show_found(info.get("title"), f"{link.source} playlist · {n} song{'s' if n != 1 else ''}",
+                                info.get("cover"))
+
+        self.app.run_bg(lookup, done)
+
+    def show_found(self, title, text, cover):
         self.title_found = title
-        if info.get("cover"):
-            self.app.covers.remember(self.playlist_id, info["cover"])
-            self.cover_photo = self.app.covers.photo_from_bytes(info["cover"], px(56))
+        if cover:
+            self.cover_photo = self.app.covers.photo_from_bytes(cover, px(56))
             if self.cover_photo:
                 self.cover.configure(image=self.cover_photo)
         if title:
-            self.set_found(title, "Spotify playlist · ready to add", T.ok)
-            if not self.folder_edited:
+            self.set_found(title, text, T.ok)
+            if not self.folder_edited and not self.single:
                 self.folder.set(core.safe_folder_name(title))
         else:
-            self.set_found("Playlist found", "Couldn't read its name (private or offline); you can still add it.",
+            self.set_found("Found it", "Couldn't read its name (private or offline); you can still add it.",
                            T.muted)
 
     def set_found(self, title, text, color):
@@ -1839,16 +1946,143 @@ class AddPlaylistDialog(Dialog):
             self.status.configure(text=text, fg=color)
 
     def accept(self):
-        if not self.playlist_id or "disabled" in self.ok.state():
+        if not self.link or "disabled" in self.ok.state():
             return
-        self.result = (self.playlist_id, self.title_found,
-                       self.folder.get().strip() or f"Playlist {self.playlist_id[:8]}",
-                       self.sync_now.get())
+        folder = self.folder.get().strip() or ("Singles" if self.single else self.link.source)
+        self.result = (self.link, self.title_found, folder, self.sync_now.get(), self.single)
+        self.destroy()
+
+
+class BuildPlaylistDialog(Dialog):
+    """Make (or edit) a playlist on the player from songs already on the drive:
+    every song on the left, your playlist on the right, in the order it will play."""
+
+    def __init__(self, app, cfg: core.DriveConfig, playlist: Optional[core.Playlist] = None):
+        editing = playlist is not None
+        super().__init__(app, "Make a playlist", heading="Edit your playlist" if editing else "Make a playlist",
+                         subtitle="Pick songs that are already on this drive, from any playlist. The player "
+                                  "gets a playlist file for them; no song is copied twice.", width=760)
+        self.cfg, self.playlist = cfg, playlist
+        self.field_label(self.body, "Name", first=True)
+        self.name = tk.StringVar(value=playlist.name if editing else "")
+        name_box = InputBox(self.body, self.name, width=40, placeholder="My playlist")
+        name_box.pack(fill="x")
+
+        cols = tk.Frame(self.body, bg=D_BG)
+        cols.pack(fill="both", expand=True, pady=(px(14), 0))
+        cols.columnconfigure(0, weight=1, uniform="c")
+        cols.columnconfigure(2, weight=1, uniform="c")
+        self.all_songs = sources.drive_songs(cfg)
+        left = tk.Frame(cols, bg=D_BG)
+        left.grid(row=0, column=0, sticky="nsew")
+        head = tk.Frame(left, bg=D_BG)
+        head.pack(fill="x")
+        label(head, f"On this drive ({len(self.all_songs):,})", font=F["small_bold"], bg=D_BG).pack(side="left")
+        self.query = InputBox(left, placeholder="Search songs", icon=icon_search, width=24, radius=px(16))
+        self.query.pack(fill="x", pady=(px(6), px(6)))
+        self.pool = self._tree(left, ("song", "from"), ("Song", "From"))
+        middle = tk.Frame(cols, bg=D_BG)
+        middle.grid(row=0, column=1, padx=px(10))
+        PillButton(middle, "Add", self.add_selected, kind="primary", size="sm", bg=D_BG).pack(pady=(px(80), px(6)))
+        PillButton(middle, "Remove", self.remove_selected, kind="secondary", size="sm", bg=D_BG).pack()
+        right = tk.Frame(cols, bg=D_BG)
+        right.grid(row=0, column=2, sticky="nsew")
+        rhead = tk.Frame(right, bg=D_BG)
+        rhead.pack(fill="x")
+        self.count = label(rhead, "", font=F["small_bold"], bg=D_BG)
+        self.count.pack(side="left")
+        moves = tk.Frame(right, bg=D_BG)
+        moves.pack(fill="x", pady=(px(6), px(6)))
+        PillButton(moves, "Up", lambda: self.move(-1), kind="secondary", size="sm", bg=D_BG).pack(side="left")
+        PillButton(moves, "Down", lambda: self.move(1), kind="secondary", size="sm", bg=D_BG).pack(
+            side="left", padx=(px(6), 0))
+        self.picked_tree = self._tree(right, ("song",), ("In your playlist",))
+
+        self.picked: list[str] = list(playlist.songs) if editing else []
+        self.labels = {rel: (Path(rel).stem, src_name) for rel, src_name in self.all_songs}
+        self.query.entry.bind("<KeyRelease>", lambda e: self.fill_pool())
+        self.pool.bind("<Double-Button-1>", lambda e: self.add_selected())
+        self.picked_tree.bind("<Double-Button-1>", lambda e: self.remove_selected())
+        self.picked_tree.bind("<Delete>", lambda e: self.remove_selected())
+        self.fill_pool()
+        self.fill_picked()
+        self.ok = self.add_button("Save playlist" if editing else "Make playlist", self.accept, "primary")
+        self.add_button("Cancel", self.cancel)
+        name_box.focus_set()
+
+    def _tree(self, parent, columns, titles):
+        frame = tk.Frame(parent, bg=T.surface, highlightthickness=1, highlightbackground=T.border)
+        frame.pack(fill="both", expand=True)
+        tree = ttk.Treeview(frame, columns=columns, show="headings", height=12, selectmode="extended",
+                            style="Picker.Treeview")
+        for col, title in zip(columns, titles):
+            tree.heading(col, text=title, anchor="w")
+            tree.column(col, anchor="w", width=px(200) if col == "song" else px(110), stretch=col == "song")
+        bar = ThinScrollbar(frame, command=tree.yview, bg=T.surface)
+        tree.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        tree.pack(side="left", fill="both", expand=True)
+        return tree
+
+    def fill_pool(self):
+        q = self.query.value().strip().lower()
+        self.pool.delete(*self.pool.get_children())
+        for rel, src_name in self.all_songs:
+            song = Path(rel).stem
+            if q and q not in song.lower() and q not in src_name.lower():
+                continue
+            self.pool.insert("", "end", iid=rel, values=(song, src_name))
+
+    def fill_picked(self):
+        self.picked_tree.delete(*self.picked_tree.get_children())
+        for i, rel in enumerate(self.picked):
+            self.picked_tree.insert("", "end", iid=str(i), values=(Path(rel).stem,))
+        n = len(self.picked)
+        self.count.configure(text=f"Your playlist ({n} song{'s' if n != 1 else ''})")
+
+    def add_selected(self):
+        added = [rel for rel in self.pool.selection() if rel not in self.picked]
+        self.picked += added
+        self.fill_picked()
+        if added:
+            self.picked_tree.see(str(len(self.picked) - 1))
+
+    def remove_selected(self):
+        drop = {int(i) for i in self.picked_tree.selection()}
+        self.picked = [rel for i, rel in enumerate(self.picked) if i not in drop]
+        self.fill_picked()
+
+    def move(self, step):
+        sel = sorted(int(i) for i in self.picked_tree.selection())
+        if not sel:
+            return
+        if (step < 0 and sel[0] == 0) or (step > 0 and sel[-1] == len(self.picked) - 1):
+            return
+        order = sel if step < 0 else list(reversed(sel))
+        for i in order:
+            self.picked[i], self.picked[i + step] = self.picked[i + step], self.picked[i]
+        self.fill_picked()
+        self.picked_tree.selection_set([str(i + step) for i in sel])
+
+    def accept(self):
+        name = self.name.get().strip() or "My playlist"
+        if not self.picked:
+            self.count.configure(text="Add at least one song", fg=T.warn)
+            return
+        self.result = (name, list(self.picked))
         self.destroy()
 
 
 class RemoveDialog(Dialog):
     def __init__(self, app, cfg: core.DriveConfig, playlist: core.Playlist):
+        if playlist.kind == "custom":
+            super().__init__(app, "Remove playlist", heading=f"Remove “{playlist.name}”?",
+                             subtitle="Its playlist file goes from the player. The songs stay: they belong "
+                                      "to your other playlists.")
+            self.delete = tk.BooleanVar(value=True)
+            self.add_button("Remove", self.accept, "danger")
+            self.add_button("Cancel", self.cancel).focus_set()
+            return
         tracks = core.count_tracks(cfg.playlist_dir(playlist))
         super().__init__(app, "Remove playlist", heading=f"Remove “{playlist.name}”?",
                          subtitle="It won't be synced anymore. Its songs stay on the drive unless you "
@@ -3049,12 +3283,15 @@ class App:
         self.search = InputBox(listhead, placeholder="Search playlists", icon=icon_search, width=20,
                                radius=px(18))
         self.search.grid(row=0, column=3, sticky="e", padx=(px(16), px(8)))
-        self.btn_add = PillButton(listhead, "Add playlist", self.add_playlist, kind="primary", size="md",
+        self.btn_make = PillButton(listhead, "", self.make_playlist, kind="icon", size="md", icon=icon_listadd)
+        self.btn_make.grid(row=0, column=4, sticky="e", padx=(0, px(6)))
+        Tooltip(self.btn_make, "Make a playlist on the player from songs already on this drive")
+        self.btn_add = PillButton(listhead, "Add music", self.add_playlist, kind="primary", size="md",
                                   icon=icon_plus)
-        self.btn_add.grid(row=0, column=4, sticky="e")
-        Tooltip(self.btn_add, "Add a Spotify playlist to this drive (Ctrl+N)")
+        self.btn_add.grid(row=0, column=5, sticky="e")
+        Tooltip(self.btn_add, "Add a playlist or song from Spotify, YouTube or SoundCloud (Ctrl+N)")
         self.btn_more = PillButton(listhead, "", self.more_menu_open, kind="icon", size="md", icon=icon_dots)
-        self.btn_more.grid(row=0, column=5, sticky="e", padx=(px(4), 0))
+        self.btn_more.grid(row=0, column=6, sticky="e", padx=(px(4), 0))
         Tooltip(self.btn_more, "More for the selected playlist")
         self.listhead = listhead
         listhead.bind("<Configure>", lambda e: self.fit_listhead(e.width))
@@ -3071,7 +3308,7 @@ class App:
         self.tree.heading("#0", text="")
         self.sort_key, self.sort_reverse = "name", False
         self.columns = {"name": ("TITLE", 320, "w", True), "tracks": ("SONGS", 80, "e", False),
-                        "removed": ("REMOVED ON SPOTIFY", 160, "e", False), "last": ("SYNCED", 110, "e", False)}
+                        "removed": ("LEFT THE PLAYLIST", 160, "e", False), "last": ("SYNCED", 110, "e", False)}
         for col, (text, width, anchor, stretch) in self.columns.items():
             self.tree.heading(col, text=text, anchor=anchor, command=lambda c=col: self.sort_by(c))
             self.tree.column(col, width=px(width), anchor=anchor, stretch=stretch, minwidth=px(40))
@@ -3097,7 +3334,7 @@ class App:
         self.empty_title.pack()
         self.empty_text = tk.Label(self.empty, bg=T.bg, fg=T.muted, font=F["body"], justify="center")
         self.empty_text.pack(pady=(px(8), 0))
-        self.empty_button = PillButton(self.empty, "Add playlist", self.add_playlist, kind="primary", size="md",
+        self.empty_button = PillButton(self.empty, "Add music", self.add_playlist, kind="primary", size="md",
                                        icon=icon_plus)
         # ===== Activity panel (right) =====
         # The panel sits in a holder whose width slides open, so the panel itself
@@ -3305,7 +3542,7 @@ class App:
 
     def fit_listhead(self, width: int) -> None:
         """Size the search box to the room there is; on narrow windows the count hides
-        and "Add playlist" becomes a round + button."""
+        and "Add music" becomes a round + button."""
         level = 0 if width >= px(680) else 1 if width >= px(520) else 2
         if level == self.list_compact:
             return
@@ -3318,7 +3555,7 @@ class App:
         else:
             if not self.count_label.winfo_ismapped():
                 self.count_label.pack(side="left", padx=(px(10), 0), pady=(px(5), 0))
-            self.btn_add.configure(text="Add playlist", kind="primary")
+            self.btn_add.configure(text="Add music", kind="primary")
 
     def fit_actions(self, width: int) -> None:
         """Narrow window (or Activity open): drop "Sync selected" (it's also in the
@@ -3438,6 +3675,17 @@ class App:
             self.root.clipboard_clear()
             self.root.clipboard_append("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=1")
             AddPlaylistDialog(self, self.cfg).show()
+        elif which == "add-link" and self.cfg:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(os.environ.get("MDS_DEMO_LINK", "https://youtube.com/playlist?list=PLdemo0001"))
+            AddPlaylistDialog(self, self.cfg).show()
+        elif which == "make" and self.cfg:
+            dialog = BuildPlaylistDialog(self, self.cfg)
+            dialog.name.set("Road trip favourites")
+            kids = dialog.pool.get_children()
+            dialog.pool.selection_set(kids[1:6:2])
+            dialog.add_selected()
+            dialog.show()
         elif which == "prune":
             ConfirmDialog(self, "Clean up removed songs",
                           "Delete these 3 track(s) from the drive? This can't be undone.",
@@ -3840,10 +4088,14 @@ class App:
             return
         rows = []
         for i, p in enumerate(cfg.playlists):
+            if p.kind == "custom":  # songs that live in other playlists' folders
+                tracks = len(sources.custom_songs(cfg, p)[0])
+                rows.append((i, p, tracks, 0))
+                continue
             folder = cfg.playlist_dir(p)
             tracks = core.count_tracks(folder)
             self.total_songs += tracks
-            rows.append((i, p, tracks, len(core.load_pending(folder))))
+            rows.append((i, p, tracks, len(core.load_pending(folder)) if not p.kind else 0))
         query = self.search_text()
         if query:
             rows = [r for r in rows if query in r[1].name.lower() or query in r[1].folder.lower()]
@@ -3864,8 +4116,8 @@ class App:
         elif n:
             self.show_empty("No matches", f"No playlist matches “{self.search_text()}”.")
         else:
-            self.show_empty("Add your first playlist", "Paste a Spotify playlist link and its songs\n"
-                                                       "download to this drive.", button=True)
+            self.show_empty("Add your first playlist", "Paste a Spotify, YouTube or SoundCloud link\n"
+                                                       "and its songs download to this drive.", button=True)
         self.update_buttons()
         self.draw_banner()
         self.refresh_idle_status()
@@ -3875,7 +4127,7 @@ class App:
         the "removed" column, and the playlist name takes whatever is left."""
         avail = width - (px(64) if self.covers.enabled else 0) - px(4)
         removed = px(160) if avail >= px(640) else px(96) if avail >= px(480) else 0
-        title = "REMOVED ON SPOTIFY" if removed >= px(160) else "REMOVED"
+        title = "LEFT THE PLAYLIST" if removed >= px(160) else "LEFT"
         if self.columns["removed"][0] != title:
             self.columns["removed"] = (title,) + self.columns["removed"][1:]
             self.refresh_headings()
@@ -3993,6 +4245,7 @@ class App:
             widget.state(["!disabled"] if on else ["disabled"])
 
         enable(self.btn_add, idle and has_cfg)
+        enable(self.btn_make, idle and has_cfg)
         enable(self.btn_more, sel == 1)
         enable(self.btn_sync_all, self.busy or (has_cfg and bool(self.cfg and self.cfg.playlists)))
         enable(self.btn_sync_sel, idle and sel > 0)
@@ -4034,13 +4287,29 @@ class App:
 
     def playlist_menu_items(self, playlist: core.Playlist) -> list:
         busy = self.busy
-        return [
-            {"label": "Sync this playlist", "command": lambda: self.start_sync([playlist]), "enabled": not busy},
-            {"label": "Check every song again", "command": lambda: self.start_sync([playlist], full=True),
-             "enabled": not busy},
-            {"label": "Open folder", "command": self.open_selected},
-            {"label": "Open in Spotify", "command": lambda: webbrowser.open(playlist.url)},
-            {"label": "Copy Spotify link", "command": lambda: self.copy(playlist.url)},
+        if playlist.kind == "custom":
+            return [
+                {"label": "Edit songs…", "command": lambda: self.make_playlist(playlist), "enabled": not busy},
+                {"label": "Update on the player", "command": lambda: self.start_sync([playlist]),
+                 "enabled": not busy},
+                {"label": "Open music folder", "command": self.open_selected},
+                "-",
+                {"label": "Rename…", "command": self.rename_selected, "enabled": not busy},
+                {"label": "Remove…", "command": self.remove_selected, "enabled": not busy, "danger": True},
+            ]
+        items = [{"label": "Sync this playlist" if playlist.kind != "links" else "Sync these songs",
+                  "command": lambda: self.start_sync([playlist]), "enabled": not busy}]
+        if not playlist.kind:
+            items.append({"label": "Check every song again",
+                          "command": lambda: self.start_sync([playlist], full=True), "enabled": not busy})
+        items.append({"label": "Open folder", "command": self.open_selected})
+        if playlist.kind == "links":
+            items.append({"label": "Add a song link…", "command": self.add_playlist, "enabled": not busy})
+        else:
+            where = sources.kind_name(playlist)
+            items += [{"label": f"Open in {where}", "command": lambda: webbrowser.open(playlist.url)},
+                      {"label": f"Copy {where} link", "command": lambda: self.copy(playlist.url)}]
+        return items + [
             "-",
             {"label": "Rename folder…", "command": self.rename_selected, "enabled": not busy},
             {"label": "Remove…", "command": self.remove_selected, "enabled": not busy, "danger": True},
@@ -4066,19 +4335,56 @@ class App:
         answer = AddPlaylistDialog(self, self.cfg).show()
         if not answer:
             return
-        playlist_id, title, folder, sync_now = answer
+        link, title, folder, sync_now, single = answer
         try:
-            playlist = core.create_playlist(self.cfg, playlist_id, title, folder)
+            playlist = sources.add_from_link(self.cfg, link, title, folder, single=single)
         except OSError as exc:
-            self.log(f"✖ Could not add the playlist: {exc}", "err")
+            self.log(f"✖ Could not add it: {exc}", "err")
             return
-        self.log(f"Added “{playlist.name}” → {self.cfg.playlist_dir(playlist)}", "ok")
+        if single:
+            self.log(f"Added {title or 'the song'} to “{playlist.name}” → {self.cfg.playlist_dir(playlist)}", "ok")
+            Toast(self, f"Added to “{playlist.name}”", title or link.url)
+        else:
+            self.log(f"Added “{playlist.name}” ({link.source}) → {self.cfg.playlist_dir(playlist)}", "ok")
+            Toast(self, "Added to your drive", playlist.name)
         self.refresh_playlists()
         index = self.cfg.playlists.index(playlist)
         self.tree.selection_set(str(index))
-        Toast(self, "Added to your drive", playlist.name)
         if sync_now:
             self.start_sync([playlist])
+
+    def make_playlist(self, playlist: Optional[core.Playlist] = None) -> None:
+        """Build (or edit) a playlist on the player from songs already on the drive."""
+        if self.busy or not self.cfg:
+            return
+        if not sources.drive_songs(self.cfg):
+            Toast(self, "No songs on this drive yet", "Add and sync some music first, then pick from it.",
+                  TOAST_WARN)
+            return
+        answer = BuildPlaylistDialog(self, self.cfg, playlist).show()
+        if not answer:
+            return
+        name, songs = answer
+        if playlist is None:
+            playlist = sources.create_custom(self.cfg, name, songs)
+            self.log(f"Made “{playlist.name}” on the player ({len(songs)} songs).", "ok")
+        else:
+            if name != playlist.name:
+                try:
+                    core.rename_folder(self.cfg, playlist, name)
+                except OSError:
+                    pass
+                playlist.name = name
+            playlist.songs = songs
+            self.log(f"Updated “{playlist.name}” ({len(songs)} songs).", "ok")
+        sources.sync_custom(self.cfg, playlist, GuiUI(self), quiet=True)
+        self.cfg.save()
+        self.refresh_playlists()
+        self.tree.selection_set(str(self.cfg.playlists.index(playlist)))
+        Toast(self, f"“{playlist.name}” is on the player",
+              f"{len(songs)} song{'s' if len(songs) != 1 else ''} · in the player's Playlists menu"
+              if self.cfg.is_player else f"{len(songs)} song{'s' if len(songs) != 1 else ''} · playlist file "
+              f"{core.player_playlist_path(self.cfg, playlist).name}")
 
     def rename_selected(self) -> None:
         sel = self.selected()
@@ -4091,7 +4397,12 @@ class App:
             return
         try:
             final = core.rename_folder(self.cfg, playlist, name)
-            self.log(f"Folder renamed to “{final}”.", "ok")
+            if playlist.kind == "custom":
+                playlist.name = name
+                sources.sync_custom(self.cfg, playlist, GuiUI(self), quiet=True)
+                self.log(f"Renamed to “{name}”.", "ok")
+            else:
+                self.log(f"Folder renamed to “{final}”.", "ok")
         except OSError as exc:
             self.log(f"✖ Could not rename (is a file in it open?): {exc}", "err")
         self.refresh_playlists()
@@ -4106,7 +4417,13 @@ class App:
             return
         self.cfg.playlists.remove(playlist)
         self.cfg.save()
-        if delete:
+        if playlist.kind == "custom":
+            try:
+                core.player_playlist_path(self.cfg, playlist).unlink()
+            except OSError:
+                pass
+            self.log(f"Removed “{playlist.name}” from the player. Its songs are still on the drive.", "info")
+        elif delete:
             if core.delete_playlist_folder(self.cfg, playlist):
                 self.log(f"Removed “{playlist.name}” and deleted its folder.", "warn")
             else:
@@ -4118,6 +4435,9 @@ class App:
     def open_selected(self) -> None:
         sel = self.selected()
         if len(sel) == 1 and self.cfg:
+            if sel[0].kind == "custom":
+                open_path(self.cfg.music_root)
+                return
             folder = self.cfg.playlist_dir(sel[0])
             folder.mkdir(parents=True, exist_ok=True)
             open_path(folder)

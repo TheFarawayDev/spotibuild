@@ -1,11 +1,19 @@
 # SpotiBuild
 
-Keep Spotify playlists in sync on USB drives, SD cards and MP3 players, on Windows, macOS, Linux and Chromebooks.
+Keep Spotify, YouTube and SoundCloud playlists in sync on USB drives, SD cards and MP3 players, on Windows, macOS, Linux and Chromebooks.
 A desktop app (plus an optional command line) that wraps [spotDL](https://github.com/spotDL/spotify-downloader).
 By **TheFarawayDev**.
 
 - **Drive detection**: removable drives (`D:`–`Z:`, `/media`, `/run/media`, `/mnt`) show up automatically, or pick any folder.
 - **One folder per playlist**, named after the playlist, with the drive's setup saved in `.music_drive_sync.json`.
+- **More than Spotify**: paste a YouTube or YouTube Music playlist, a SoundCloud playlist, set or
+  artist page, or a single song (YouTube video, SoundCloud track) into **Add music**. Playlists get
+  their own folder and stay in sync like Spotify ones; single songs gather in a collection
+  ("Singles" unless you name it). Songs come straight from their link through yt-dlp (bundled
+  with spotDL), converted to the drive's format and tagged with title, artist and square cover art.
+- **Make a playlist on the player**: pick songs that are already on the drive, from any of its
+  playlists, put them in order, and SpotiBuild writes the player's playlist file. Nothing is
+  copied twice, and the playlist follows its songs if the drive's format changes.
 - **Incremental sync** via a per-folder `.sync.spotdl` state file: only new songs download.
 - **Works without Spotify's API**: SpotiBuild's own finder reads a playlist from Spotify's public
   embed page (no keys, no API rate limits; first 100 songs), matches each song on YouTube Music

@@ -417,6 +417,91 @@ def main() -> int:
     assert any("older format" in t for _, t in ui_x.lines), ui_x.lines
     print("[ok] format change: old copies replaced, one entry per song in playlist order")
 
+    # YouTube / SoundCloud playlists, single-song links, and playlists built on the player
+    import musicdrivesync_sources as src
+
+    fake_media = json.dumps([sys.executable, str(HERE / "fake_media.py")])
+    os.environ[src.ENV_LIST] = fake_media
+    os.environ[core.ENV_DIRECT] = fake_media
+    yt_url = "https://www.youtube.com/playlist?list=PLtestlist0001"
+
+    def vid(n, title, channel="Some Artist - Topic"):
+        return {"id": f"vid{n:08d}", "url": f"https://www.youtube.com/watch?v=vid{n:08d}", "title": title,
+                "artist": channel, "duration": 200, "thumbnail": None}
+
+    listing = {yt_url: {"single": False, "title": "Gym Mix", "thumbnail": None, "entries": [
+        vid(1, "First Song"), vid(2, "Other Band - Second Song (Official Video)", "OtherBandVEVO"),
+        {"id": "gone0000001", "url": "https://www.youtube.com/watch?v=gone0000001", "title": "[Deleted video]",
+         "artist": "", "unavailable": True}]},
+        "https://soundcloud.com/dj/track-one": {"single": True, "title": "Track One", "entries": [
+            {"id": "123", "url": "https://soundcloud.com/dj/track-one", "title": "Track One", "artist": "DJ Foo"}]},
+        "https://www.youtube.com/watch?v=single00001": {"single": True, "title": "Lone Song", "entries": [
+            vid(9, "Solo Act - Lone Song")]}}
+    os.environ["FAKE_MEDIA"] = json.dumps(listing)
+    mcfg = core.DriveConfig(root=work / "media")
+    mcfg.initialize("Music", "mp3")
+    mcfg.apply_device("mp3player")
+    mtools = core.Tools(["spotdl"], "4.6.0", "ffmpeg")
+    try:
+        link = src.parse_link(yt_url + "&si=abc")
+        assert link and link.kind == "youtube" and not link.single
+        ypl = src.add_from_link(mcfg, link, "Gym Mix", "Gym Mix")
+        assert ypl.kind == "youtube" and src.find_existing(mcfg, link) is ypl
+        ui_m = RecordingUI()
+        assert core.sync_playlist(mtools, mcfg, ypl, None, False, ui_m), ui_m.lines
+        ydir = mcfg.playlist_dir(ypl)
+        names = sorted(p.name for p in ydir.glob("*.mp3"))
+        assert names == ["Other Band - Second Song.mp3", "Some Artist - First Song.mp3"], names
+        assert any("private or deleted" in t for _, t in ui_m.lines), ui_m.lines
+        m3u_lines = [ln for ln in core.player_playlist_path(mcfg, ypl).read_bytes().decode("utf-8-sig").split("\r\n") if ln]
+        assert m3u_lines == ["Music\\Gym Mix\\Some Artist - First Song.mp3",
+                             "Music\\Gym Mix\\Other Band - Second Song.mp3"], m3u_lines
+        # next time: one song left, one arrived; with "delete removed songs" the old one goes
+        listing[yt_url]["entries"] = [vid(2, "Other Band - Second Song (Official Video)", "OtherBandVEVO"),
+                                      vid(3, "Third Song")]
+        os.environ["FAKE_MEDIA"] = json.dumps(listing)
+        mcfg.removed_songs = "delete"
+        ui_m2 = RecordingUI()
+        assert core.sync_playlist(mtools, mcfg, ypl, None, False, ui_m2), ui_m2.lines
+        names = sorted(p.name for p in ydir.glob("*.mp3"))
+        assert names == ["Other Band - Second Song.mp3", "Some Artist - Third Song.mp3"], names
+        assert any("1 to download" in t for _, t in ui_m2.lines), ui_m2.lines
+
+        # single songs gather in a collection
+        sc = src.parse_link("https://soundcloud.com/dj/track-one?utm_source=x")
+        assert sc and sc.kind == "soundcloud" and sc.single
+        singles = src.add_from_link(mcfg, sc, "Track One", "Singles")
+        again = src.add_from_link(mcfg, src.parse_link("https://youtu.be/single00001"), None, "Singles")
+        assert again is singles and singles.kind == "links" and len(singles.songs) == 2, singles.songs
+        assert core.sync_playlist(mtools, mcfg, singles, None, False, RecordingUI())
+        assert sorted(p.name for p in mcfg.playlist_dir(singles).glob("*.mp3")) == [
+            "DJ Foo - Track One.mp3", "Solo Act - Lone Song.mp3"]
+
+        # a playlist built on the player from songs on the drive (no copies)
+        everything = src.drive_songs(mcfg)
+        picks = [rel for rel, _ in everything if "Third" in rel or "Lone" in rel]
+        mine = src.create_custom(mcfg, "Favourites", picks)
+        assert not mcfg.playlist_dir(mine).exists()  # no folder of its own
+        ui_c = RecordingUI()
+        assert core.sync_playlist(mtools, mcfg, mine, None, False, ui_c)
+        fav = [ln for ln in core.player_playlist_path(mcfg, mine).read_bytes().decode("utf-8-sig").split("\r\n") if ln]
+        assert fav == ["Music\\Gym Mix\\Some Artist - Third Song.mp3", "Music\\Singles\\Solo Act - Lone Song.mp3"], fav
+        # the drive switches format: the built playlist follows its songs
+        (mcfg.playlist_dir(singles) / "Solo Act - Lone Song.mp3").rename(
+            mcfg.playlist_dir(singles) / "Solo Act - Lone Song.m4a")
+        assert core.sync_many(mtools, mcfg, [ypl], None, True, RecordingUI())
+        fav = [ln for ln in core.player_playlist_path(mcfg, mine).read_bytes().decode("utf-8-sig").split("\r\n") if ln]
+        assert fav[-1].endswith("Solo Act - Lone Song.m4a"), fav
+        # saved and loaded again with its kind and songs
+        loaded = core.DriveConfig.load(mcfg.root)
+        kinds = {p.name: (p.kind, len(p.songs)) for p in loaded.playlists}
+        assert kinds == {"Gym Mix": ("youtube", 0), "Singles": ("links", 2), "Favourites": ("custom", 2)}, kinds
+    finally:
+        os.environ.pop(src.ENV_LIST, None)
+        os.environ.pop(core.ENV_DIRECT, None)
+        os.environ.pop("FAKE_MEDIA", None)
+    print("[ok] YouTube/SoundCloud playlists, song links and playlists built on the player")
+
     # Updater: versions, manifest checks, pulling the app out of a .deb
     import io
     import tarfile
@@ -486,6 +571,8 @@ def main() -> int:
     assert core.friendly_problem("something odd")[0] == ""
     text = core.problem_text(reason, advice, ["A - B", "C - D"], 4)
     assert text.startswith("Skipped 4 songs (“A - B”, “C - D” and 2 more): YouTube asked"), text
+    assert core.classify_spotdl_line(
+        "YT-DLP download error: A - B: ERROR: [youtube] x: Sign in to confirm you’re not a bot") == "error"
     print("[ok] problems: plain-language reasons, grouped counts")
 
     print("All engine tests passed.")

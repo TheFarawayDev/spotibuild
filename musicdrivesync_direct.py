@@ -15,6 +15,14 @@ Input (JSON on stdin):
 Output: lines in spotDL's style ("Artist - Title: Downloading",
 'Downloaded "Artist - Title": url', "3/10 complete", "LookupError: ..."), so the
 window and the terminal show progress exactly as they do for spotDL.
+
+YouTube / SoundCloud songs come with a "url" (downloaded directly, no search) and
+"covers" (picture URLs to try; "crop": "youtube" cuts a video frame to a square).
+
+List mode, {"mode": "list", "urls": [...]}: reads YouTube / YouTube Music / SoundCloud
+links without downloading and prints one line "SPOTIBUILD_JSON [...]": for each link
+its title, whether it's a single song, a cover, and its songs (id, url, title, artist,
+duration, thumbnail).
 """
 
 HELPER_SOURCE = r'''
@@ -32,11 +40,85 @@ import urllib.request
 
 job = json.load(sys.stdin)
 try:
-    from ytmusicapi import YTMusic
     import yt_dlp
 except ImportError as exc:
     print(f"ERROR: SpotiBuild's own finder needs spotDL's helpers: {exc}", flush=True)
     sys.exit(3)
+try:
+    from ytmusicapi import YTMusic
+except ImportError:
+    YTMusic = None  # only needed to search for Spotify songs
+
+
+class _Quiet:
+    """yt-dlp's own messages stay out of the output: problems are reported once, below."""
+    def debug(self, msg):
+        pass
+
+    warning = info = error = debug
+
+
+def ydl_options(extra):
+    opts = {"quiet": True, "no_warnings": True, "retries": 3, "logger": _Quiet()}
+    if job.get("cookie_file"):
+        opts["cookiefile"] = job["cookie_file"]
+    if job.get("deno"):
+        opts["js_runtimes"] = {"deno": {"path": job["deno"]}}
+    opts.update(extra)
+    return opts
+
+
+def extract(url, extra, download=False):
+    opts = ydl_options(extra)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=download)
+            return info, (ydl.prepare_filename(info) if download else None)
+    except Exception as exc:
+        if "js_runtimes" in opts and "js_runtimes" in str(exc):  # older yt-dlp
+            extra = dict(extra)
+            job.pop("deno", None)
+            return extract(url, extra, download)
+        raise
+
+
+def best_thumb(info):
+    thumbs = [t for t in (info.get("thumbnails") or []) if isinstance(t, dict) and t.get("url")]
+    if thumbs:
+        thumbs.sort(key=lambda t: (t.get("preference") or 0, (t.get("width") or 0) * (t.get("height") or 0)))
+        return thumbs[-1]["url"]
+    return info.get("thumbnail")
+
+
+def list_item(e):
+    title = e.get("track") or e.get("title") or ""
+    gone = title in ("[Private video]", "[Deleted video]") or e.get("availability") in ("private", "needs_auth")
+    return {"id": str(e.get("id") or ""), "url": e.get("webpage_url") or e.get("url") or "",
+            "title": title, "artist": e.get("artist") or e.get("creator") or e.get("uploader")
+            or e.get("channel") or "", "duration": e.get("duration") or 0,
+            "thumbnail": best_thumb(e), "unavailable": bool(gone), "ie": e.get("ie_key") or e.get("extractor_key") or ""}
+
+
+if job.get("mode") == "list":
+    out = []
+    for url in job.get("urls", []):
+        try:
+            info, _ = extract(url, {"skip_download": True, "extract_flat": "in_playlist"})
+        except Exception as exc:
+            out.append({"url": url, "error": str(exc).splitlines()[0][:300]})
+            continue
+        if info.get("_type") in ("playlist", "multi_video") or info.get("entries") is not None:
+            items = [list_item(e) for e in (info.get("entries") or []) if isinstance(e, dict)]
+            out.append({"url": url, "single": False, "title": info.get("title") or "",
+                        "uploader": info.get("uploader") or info.get("channel") or "",
+                        "thumbnail": best_thumb(info) or next((i["thumbnail"] for i in items if i["thumbnail"]), None),
+                        "entries": items})
+        else:
+            item = list_item(info)
+            out.append({"url": url, "single": True, "title": item["title"], "uploader": item["artist"],
+                        "thumbnail": item["thumbnail"], "entries": [item]})
+    print("SPOTIBUILD_JSON " + json.dumps(out), flush=True)
+    sys.exit(0)
 
 lock = threading.Lock()
 done = 0
@@ -50,6 +132,8 @@ def say(line):
 
 
 def ytm():
+    if YTMusic is None:
+        raise RuntimeError("ytmusicapi isn't installed")
     if not hasattr(_yt, "client"):
         _yt.client = YTMusic()
     return _yt.client
@@ -119,6 +203,34 @@ def spotify_details(track_id):
     return cover, album, year
 
 
+def fetch_cover(track):
+    """The first of the song's picture URLs that downloads, as a JPEG (squared)."""
+    for url in track.get("covers") or []:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (SpotiBuild)"})
+            data = urllib.request.urlopen(req, timeout=12).read(4_000_000)
+        except Exception:
+            continue
+        if not data:
+            continue
+        tmp = tempfile.mkdtemp(prefix="spotibuild-art-")
+        try:
+            src, out = os.path.join(tmp, "in"), os.path.join(tmp, "cover.jpg")
+            with open(src, "wb") as f:
+                f.write(data)
+            # a video frame is 16:9 with the artwork in the middle; anything else is just squared
+            vf = ("crop=iw:min(ih\\,iw*9/16)," if track.get("crop") == "youtube" else "") + \
+                "crop=min(iw\\,ih):min(iw\\,ih),scale='min(800\\,iw)':-2"
+            r = subprocess.run([job["ffmpeg"], "-y", "-hide_banner", "-loglevel", "error", "-i", src,
+                                "-vf", vf, "-frames:v", "1", "-q:v", "3", out], capture_output=True)
+            if r.returncode == 0 and os.path.isfile(out):
+                with open(out, "rb") as f:
+                    return f.read()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return None
+
+
 def ffmpeg_args(src):
     fmt, rate = job["format"], job.get("bitrate") or "auto"
     fixed = rate not in ("auto", "disable")
@@ -139,7 +251,7 @@ def ffmpeg_args(src):
 def tag(path, track, cover, album, year):
     from mutagen.flac import FLAC, Picture
     artists, title = track["artists"], track["title"]
-    album = job.get("album") or album
+    album = job.get("album") or album or track.get("album")
     pos = str(track.get("position") or "")
     ext = os.path.splitext(path)[1].lower()
     if ext == ".mp3":
@@ -200,31 +312,18 @@ def work(track):
     label = f'{", ".join(track["artists"])} - {track["title"]}'
     tmp = tempfile.mkdtemp(prefix="spotibuild-")
     try:
-        say(f"{label}: Searching")
-        hit = find(track)
-        if hit is None:
-            say(f"LookupError: No results found for song: {label}")
-            return
-        url = f"https://music.youtube.com/watch?v={hit['videoId']}"
+        if track.get("url"):  # a YouTube / SoundCloud link: no searching
+            url = track["url"]
+        else:
+            say(f"{label}: Searching")
+            hit = find(track)
+            if hit is None:
+                say(f"LookupError: No results found for song: {label}")
+                return
+            url = f"https://music.youtube.com/watch?v={hit['videoId']}"
         say(f"{label}: Downloading")
-        opts = {"format": "bestaudio/best", "outtmpl": os.path.join(tmp, "%(id)s.%(ext)s"), "quiet": True,
-                "no_warnings": True, "noplaylist": True, "noprogress": True, "retries": 3}
-        if job.get("cookie_file"):
-            opts["cookiefile"] = job["cookie_file"]
-        if job.get("deno"):
-            opts["js_runtimes"] = {"deno": {"path": job["deno"]}}
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                src = ydl.prepare_filename(info)
-        except Exception as exc:
-            if "js_runtimes" in opts and "js_runtimes" in str(exc):  # older yt-dlp
-                opts.pop("js_runtimes")
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    info = ydl.extract_info(url, download=True)
-                    src = ydl.prepare_filename(info)
-            else:
-                raise
+        info, src = extract(url, {"format": "bestaudio/best", "outtmpl": os.path.join(tmp, "%(id)s.%(ext)s"),
+                                  "noplaylist": True, "noprogress": True}, download=True)
         if not os.path.isfile(src):
             found = [os.path.join(tmp, n) for n in os.listdir(tmp)]
             src = found[0] if found else src
@@ -237,7 +336,11 @@ def work(track):
         if result.returncode != 0:
             raise RuntimeError("FFmpeg: " + (result.stderr or "").strip()[-300:])
         say(f"{label}: Embedding metadata")
-        cover, album, year = spotify_details(track["id"])
+        if track.get("url"):
+            cover, album, year = fetch_cover(track), None, (str(info.get("release_year") or "")
+                                                            or str(info.get("upload_date") or "")[:4] or None)
+        else:
+            cover, album, year = spotify_details(track["id"])
         try:
             tag(out, track, cover, album, year)
         except Exception as exc:

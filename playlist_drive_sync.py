@@ -75,6 +75,7 @@ LOOKUP_MODES = {
 
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.9.0", "Confluence", "YouTube, YouTube Music and SoundCloud links and playlists; make your own playlists on the player"),
     ("1.8.8", "Groundswell", "Syncs always check Spotify for new songs; old formats replaced, one entry per song in the .m3u"),
     ("1.8.7", "Tidepool", "Unfinished syncs still write the MP3 player's playlist file for the songs already copied"),
     ("1.8.6", "Undercurrent", "Linux/Chromebook install replaces an older home-folder SpotiBuild instead of hiding behind it"),
@@ -111,7 +112,7 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.8.8"  # the release workflow stamps this from the git tag
+VERSION = "1.9.0"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state
@@ -1040,6 +1041,10 @@ class Playlist:
     name: str = ""
     added: str = ""
     last_synced: str = ""
+    # "" (Spotify), "youtube", "soundcloud", "links" (single songs collected from links)
+    # or "custom" (built on the player from songs already on the drive)
+    kind: str = ""
+    songs: list = field(default_factory=list)  # links: song URLs · custom: paths under the music folder
 
 
 @dataclass
@@ -1166,10 +1171,13 @@ class DriveConfig:
             cfg.sync_every = DEFAULT_SYNC_EVERY
         extra = data.get("extra_spotdl_args", [])
         cfg.extra_spotdl_args = [str(a) for a in extra] if isinstance(extra, list) else []
-        known = set(Playlist.__dataclass_fields__)
+        known = set(Playlist.__dataclass_fields__) - {"songs"}
         for item in data.get("playlists", []):
             if isinstance(item, dict) and item.get("url") and item.get("folder"):
-                cfg.playlists.append(Playlist(**{k: str(v) for k, v in item.items() if k in known}))
+                pl = Playlist(**{k: str(v) for k, v in item.items() if k in known})
+                if isinstance(item.get("songs"), list):
+                    pl.songs = [str(x) for x in item["songs"]]
+                cfg.playlists.append(pl)
         return cfg
 
     def save(self) -> None:
@@ -1578,7 +1586,8 @@ def classify_spotdl_line(line: str) -> str:
         return "deleted"
     if _SONG_STATUS_RE.search(line):
         return "song"
-    if re.search(r"\b\w*(Error|Exception)\b", line) or lower.startswith(("error", "traceback")):
+    if (re.search(r"\b\w*(Error|Exception)\b", line) or lower.startswith(("error", "traceback"))
+            or "download error" in lower or re.search(r"\berror: \[", lower)):
         return "error"
     return "info"
 
@@ -1975,6 +1984,43 @@ def direct_file_name(cfg: DriveConfig, song: dict, position: int, total: int) ->
     return Path(name).name or f"Track {position}.{cfg.audio_format}"
 
 
+def finder_job(tools: Tools, cfg: DriveConfig, playlist: Playlist, folder: Path,
+               settings: Optional[AppSettings], tracks: list[dict]) -> dict:
+    """The download job for SpotiBuild's helper (see musicdrivesync_direct)."""
+    cookie = settings.cookie_file.strip() if settings and settings.cookie_file.strip() else ""
+    return {"folder": str(folder), "format": cfg.audio_format, "bitrate": cfg.bitrate,
+            "ffmpeg": tools.ffmpeg, "deno": find_deno(), "threads": settings.threads if settings else 4,
+            "cookie_file": cookie if cookie and Path(cookie).is_file() else None,
+            "album": playlist.name if cfg.playlist_album else None, "tracks": tracks}
+
+
+def finder_command(tools: Tools, workdir: Path) -> Optional[list[str]]:
+    """How to start the helper: tests set ENV_DIRECT; otherwise spotDL's own Python."""
+    override = os.environ.get(ENV_DIRECT, "").strip()
+    if override:
+        return json.loads(override)
+    py = tool_python(tools)
+    if not py:
+        return None
+    from musicdrivesync_direct import HELPER_SOURCE
+
+    helper = workdir / "spotibuild_finder.py"
+    helper.write_text(HELPER_SOURCE, encoding="utf-8")
+    return [py, "-u", str(helper)]
+
+
+def run_finder(tools: Tools, folder: Path, ui: ConsoleUI, job: dict) -> int:
+    helper_dir = Path(tempfile.mkdtemp(prefix="spotibuild-"))
+    try:
+        cmd = finder_command(tools, helper_dir)
+        if not cmd:
+            ui.err("SpotiBuild's downloader needs the Python that spotDL is installed in; it wasn't found.")
+            return 127
+        return run_capture(cmd, folder, ui, json.dumps(job))
+    finally:
+        shutil.rmtree(helper_dir, ignore_errors=True)
+
+
 def direct_sync(tools: Tools, cfg: DriveConfig, playlist: Playlist, folder: Path, ui: ConsoleUI,
                 settings: Optional[AppSettings]) -> Optional[bool]:
     """Sync a playlist without the Spotify API. Returns None when it can't be used here
@@ -2012,24 +2058,8 @@ def direct_sync(tools: Tools, cfg: DriveConfig, playlist: Playlist, folder: Path
 
     code = 0
     if missing:
-        job = {"folder": str(folder), "format": cfg.audio_format, "bitrate": cfg.bitrate,
-               "ffmpeg": tools.ffmpeg, "deno": find_deno(), "threads": settings.threads if settings else 4,
-               "cookie_file": (settings.cookie_file.strip() if settings and settings.cookie_file.strip()
-                               and Path(settings.cookie_file.strip()).is_file() else None),
-               "album": playlist.name if cfg.playlist_album else None, "tracks": missing}
-        helper_dir = Path(tempfile.mkdtemp(prefix="spotibuild-"))
-        try:
-            if override:
-                cmd = json.loads(override)
-            else:
-                from musicdrivesync_direct import HELPER_SOURCE
-
-                helper = helper_dir / "spotibuild_finder.py"
-                helper.write_text(HELPER_SOURCE, encoding="utf-8")
-                cmd = [py, "-u", str(helper)]
-            code = run_capture(cmd, folder, ui, json.dumps(job))
-        finally:
-            shutil.rmtree(helper_dir, ignore_errors=True)
+        job = finder_job(tools, cfg, playlist, folder, settings, missing)
+        code = run_finder(tools, folder, ui, job)
 
     # Remember what is on the drive, and the playlist order for MP3 players
     try:
@@ -2123,7 +2153,16 @@ def sync_playlist(tools: Tools, cfg: DriveConfig, playlist: Playlist, prune: Opt
                   assume_yes: bool, ui: ConsoleUI = _console,
                   settings: Optional[AppSettings] = None, full: bool = False, quick: bool = True) -> bool:
     """quick=False: always ask Spotify for the playlist (a sync someone started by hand)."""
-    result = _sync_playlist(tools, cfg, playlist, prune, assume_yes, ui, settings, full or not quick)
+    if playlist.kind == "custom":  # built on the player: just its playlist file
+        import musicdrivesync_sources as sources
+
+        return sources.sync_custom(cfg, playlist, ui)
+    if playlist.kind in ("youtube", "soundcloud", "links"):
+        import musicdrivesync_sources as sources
+
+        result = sources.media_sync(tools, cfg, playlist, ui, settings)
+    else:
+        result = _sync_playlist(tools, cfg, playlist, prune, assume_yes, ui, settings, full or not quick)
     if not result:
         # Didn't finish (stopped, Spotify paused, download errors): the songs that did make it
         # onto the drive still get the player's playlist file, so they show up on the player.
@@ -2701,8 +2740,10 @@ def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: 
     if cfg.is_player and cfg.audio_format not in PLAYER_FORMATS:
         ui.warn(f"{cfg.audio_format.upper()} files may not play on your MP3 player; MP3 is the safe choice.")
     results: list[tuple[Playlist, bool]] = []
+    # playlists built on the player use songs from the others, so they go last
+    playlists = [p for p in playlists if p.kind != "custom"] + [p for p in playlists if p.kind == "custom"]
     if not full and quick:
-        prefetch_track_ids(playlists)
+        prefetch_track_ids([p for p in playlists if not p.kind])
     for index, playlist in enumerate(playlists):
         if ui.cancelled:
             break
@@ -2718,6 +2759,13 @@ def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: 
                 and ui.interactive and not assume_yes and index < len(playlists) - 1):
             if not ui.confirm("Continue with the remaining playlists?", True):
                 break
+    if not ui.cancelled and any(p.kind == "custom" for p in cfg.playlists):
+        # playlists built on the player follow the songs they use (renamed, re-formatted…)
+        import musicdrivesync_sources as sources
+
+        for p in cfg.playlists:
+            if p.kind == "custom" and p not in playlists:
+                sources.sync_custom(cfg, p, ui, quiet=True)
     ui.header("Cancelled" if ui.cancelled else "Summary")
     for playlist, success in results:
         if success:
@@ -2747,19 +2795,46 @@ def sync_many(tools: Tools, cfg: DriveConfig, playlists: list[Playlist], prune: 
 
 def add_playlist_cli(cfg: DriveConfig, url: Optional[str] = None, folder: Optional[str] = None,
                      interactive: bool = True) -> Optional[Playlist]:
-    header("Add a playlist")
+    import musicdrivesync_sources as sources
+
+    header("Add music")
     while True:
-        text = url if url is not None else ask("Spotify playlist link (blank to cancel)")
+        text = url if url is not None else ask("Playlist or song link: Spotify, YouTube or SoundCloud (blank to cancel)")
         if not text:
             return None
-        playlist_id = parse_playlist_id(text)
-        if playlist_id:
+        link = sources.parse_link(text)
+        if link:
             break
-        err("That doesn't look like a Spotify playlist link.")
-        info("Example: https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M")
+        err("That isn't a link SpotiBuild can use.")
+        info("Examples: https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M  ·  "
+             "https://youtube.com/playlist?list=…  ·  https://soundcloud.com/artist/sets/…")
         if not interactive:
             return None
         url = None
+    if link.kind != "spotify":
+        existing = sources.find_existing(cfg, link)
+        if existing:
+            warn(f"Already on this drive, in '{existing.name}'.")
+            return None
+        info(f"Looking it up on {link.source}…")
+        got = sources.lookup(check_prerequisites(False), [link.url], timeout=90)
+        found = got[0] if got else {}
+        single = bool(found.get("single")) if "single" in found else bool(link.single)
+        if found.get("error"):
+            warn(f"Couldn't read it now ({found['error'][:120]}); adding it anyway.")
+        title = found.get("title") or None
+        if single:
+            name = folder or (sources.collections(cfg)[0].name if sources.collections(cfg) else "Singles")
+            playlist = sources.add_from_link(cfg, link, title, name, single=True)
+            ok(f"Added {title or 'the song'} to '{playlist.name}' → {cfg.playlist_dir(playlist)}")
+            return playlist
+        suggested = safe_folder_name(title or link.source)
+        if folder is None and interactive:
+            folder = ask("Folder name", suggested)
+        playlist = sources.add_from_link(cfg, link, title, folder or suggested)
+        ok(f"Added '{playlist.name}' ({link.source}) → {cfg.playlist_dir(playlist)}")
+        return playlist
+    playlist_id = link.key
 
     existing = find_existing(cfg, playlist_id)
     if existing:

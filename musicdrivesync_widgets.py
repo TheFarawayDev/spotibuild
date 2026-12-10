@@ -501,6 +501,17 @@ def icon_plus(c, cx, cy, s, color):
     c.create_line(cx, cy - s / 2, cx, cy + s / 2, fill=color, width=w, capstyle="round")
 
 
+def icon_listadd(c, cx, cy, s, color):
+    """Three list lines with a plus: make a playlist."""
+    w = max(2, s // 8)
+    x0, x1 = cx - s / 2, cx + s * 0.15
+    for i, y in enumerate((cy - s * 0.36, cy - s * 0.06, cy + s * 0.24)):
+        c.create_line(x0, y, x1 if i < 2 else cx - s * 0.12, y, fill=color, width=w, capstyle="round")
+    px_, py_ = cx + s * 0.3, cy + s * 0.24
+    c.create_line(px_ - s * 0.2, py_, px_ + s * 0.2, py_, fill=color, width=w, capstyle="round")
+    c.create_line(px_, py_ - s * 0.2, px_, py_ + s * 0.2, fill=color, width=w, capstyle="round")
+
+
 def icon_sync(c, cx, cy, s, color):
     """Two clockwise arcs chasing each other, each ending in an arrowhead that
     follows the curve (the usual "sync / refresh" symbol)."""
@@ -1473,6 +1484,8 @@ class InputBox(Rounded):
             self.entry.bind("<FocusIn>", lambda e: self._ph(False), add="+")
             self.entry.bind("<FocusOut>", lambda e: self._ph(True), add="+")
             self._ph(True)
+            # text put in by the program (a pasted link, a name) replaces the placeholder
+            self.var.trace_add("write", lambda *a: self._var_changed())
         self.entry.bind("<FocusIn>", lambda e: self.set_fill(T.raised_hover), add="+")
         self.entry.bind("<FocusOut>", lambda e: self.set_fill(T.raised), add="+")
 
@@ -1481,8 +1494,12 @@ class InputBox(Rounded):
             return
         self.placeholder = text
         if getattr(self, "showing_ph", False):
-            self.entry.delete(0, "end")
-            self.entry.insert(0, text)
+            self._ph_busy = True
+            try:
+                self.entry.delete(0, "end")
+                self.entry.insert(0, text)
+            finally:
+                self._ph_busy = False
 
     def _paint_icon(self) -> None:
         if self.icon_canvas is not None:
@@ -1495,14 +1512,25 @@ class InputBox(Rounded):
 
     def _ph(self, show: bool) -> None:
         # The flag is set before the text changes so variable traces see value() == "".
-        if show and not self.var.get():
-            self.showing_ph = True
-            self.entry.insert(0, self.placeholder)
-            self.entry.configure(fg=T.faint)
-        elif not show and getattr(self, "showing_ph", False):
-            self.entry.delete(0, "end")
-            self.entry.configure(fg=T.text)
+        self._ph_busy = True
+        try:
+            if show and not self.var.get():
+                self.showing_ph = True
+                self.entry.insert(0, self.placeholder)
+                self.entry.configure(fg=T.faint)
+            elif not show and getattr(self, "showing_ph", False):
+                self.entry.delete(0, "end")
+                self.entry.configure(fg=T.text)
+                self.showing_ph = False
+        finally:
+            self._ph_busy = False
+
+    def _var_changed(self) -> None:
+        if getattr(self, "_ph_busy", False) or not getattr(self, "showing_ph", False):
+            return
+        if self.var.get() and self.var.get() != self.placeholder:
             self.showing_ph = False
+            self.entry.configure(fg=T.text)
 
     def value(self) -> str:
         return "" if getattr(self, "showing_ph", False) else self.var.get()
