@@ -94,12 +94,18 @@ jobs:
         env:
           MDS_ANIMATE: "1"
         run: python tests/gui_test.py
+      - name: Window stress test - maximize, fullscreen, minimize, resizes (Windows)
+        if: runner.os == 'Windows'
+        env:
+          MDS_STRESS_PROFILE: "1"
+        run: python tests/stress_test.py
       - name: Window test (Linux, virtual display, with and without animations)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q xvfb
           xvfb-run -a python tests/gui_test.py
           MDS_ANIMATE=1 xvfb-run -a python tests/gui_test.py
+          xvfb-run -a python tests/stress_test.py
 
   # ---------------------------------------------------------------- Windows
   windows:
@@ -126,6 +132,8 @@ jobs:
           --version-file build/version_info.txt --hidden-import PIL._tkinter_finder playlist_drive_sync.py
       - name: Built app passes the command-line tests
         run: python tests/integration_test.py dist/SpotiBuild.exe
+      - name: Built app survives maximize, fullscreen, minimize and resizes
+        run: python tests/stress_test.py dist/SpotiBuild.exe
       - name: Window opens with a taskbar button (screenshots)
         shell: pwsh
         run: ./tests/screenshot_windows.ps1 dist\SpotiBuild.exe

@@ -75,6 +75,7 @@ LOOKUP_MODES = {
 
 # Every release gets a name (newest first): shown in Settings -> About.
 VERSION_HISTORY = [
+    ("1.9.1", "Still Water", "Fullscreen (F11) and maximize fixed on Windows; smoother resizing and progress bar; errors never close the app"),
     ("1.9.0", "Confluence", "YouTube, YouTube Music and SoundCloud links and playlists; make your own playlists on the player"),
     ("1.8.8", "Groundswell", "Syncs always check Spotify for new songs; old formats replaced, one entry per song in the .m3u"),
     ("1.8.7", "Tidepool", "Unfinished syncs still write the MP3 player's playlist file for the songs already copied"),
@@ -112,7 +113,7 @@ def build_info() -> tuple[str, str]:
         return b.BUILD_TIME, b.BUILD_COMMIT
     except Exception:
         return "", ""
-VERSION = "1.9.0"  # the release workflow stamps this from the git tag
+VERSION = "1.9.1"  # the release workflow stamps this from the git tag
 
 CONFIG_NAME = ".music_drive_sync.json"   # per-drive config (drive root); name kept from MusicDriveSync days
 STATE_NAME = ".sync.spotdl"              # per-playlist spotDL sync state

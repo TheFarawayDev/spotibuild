@@ -1586,6 +1586,8 @@ class ProgressLine(tk.Canvas):
         self.th = px(height)
         super().__init__(parent, height=self.th + px(10), bg=self.bgc, highlightthickness=0, bd=0)
         self.value, self.anim, self.pos, self._img = 0.0, None, 0, None
+        self._track_key = self._fill_key = None
+        self._track_imgs = self._fill = None
         self.active = False      # sweep a highlight along the fill
         self.phase = 0.0
         self._job = None
@@ -1608,6 +1610,69 @@ class ProgressLine(tk.Canvas):
 
     config = configure
 
+    K = 2  # drawn at twice the size, then scaled down for smooth edges
+
+    def _track(self, w: int, h: int):
+        """The empty track, big and small (cached: it only changes with the size)."""
+        key = (w, h, self.bgc, T.track)
+        if self._track_key != key:
+            k, th = self.K, self.th * self.K
+            W, H = w * k, h * k
+            big = Image.new("RGB", (W, H), self.bgc)
+            y0 = (H - th) // 2
+            ImageDraw.Draw(big).rounded_rectangle((0, y0, W - 1, y0 + th - 1), th // 2, fill=T.track)
+            self._track_key, self._track_imgs = key, (big, big.resize((w, h), Image.LANCZOS))
+        return self._track_imgs
+
+    def _filled(self, w: int, h: int, a: float, b: float):
+        """Track + gradient fill + glow at the tip, without the moving sheen.
+        Only the stretch around the fill is drawn; the rest is the cached track.
+        Returns (big image, small image, (x0, fill mask of that stretch))."""
+        from PIL import ImageFilter
+
+        k = self.K
+        big_track, small_track = self._track(w, h)
+        W, H, th = w * k, h * k, self.th * k
+        a, b = a * k, b * k
+        if b - a < th * 0.6:
+            return big_track, small_track, None
+        y0 = (H - th) // 2
+        x0 = max(0, int(a - th * 6)) // k * k
+        x1 = min(W, -(-int(b + th * 6) // k) * k)
+        RW = x1 - x0
+        la, lb = a - x0, b - x0
+        reg = big_track.crop((x0, 0, x1, H))
+        # a soft halo behind the end of the fill only: it never spills over the empty track
+        gx = lb - th * 1.2
+        gx0, gx1 = max(0, int(gx - th * 5)), min(RW, int(gx + th * 4))
+        if gx1 - gx0 > 2:
+            glow = Image.new("L", (gx1 - gx0, H), 0)
+            ImageDraw.Draw(glow).ellipse((gx - gx0 - th * 2.2, y0 - th * 0.7, gx - gx0 + th * 1.0, y0 + th * 1.7),
+                                         fill=70)
+            glow = glow.filter(ImageFilter.GaussianBlur(th * 0.8))
+            cut = int(lb - th * 0.2) - gx0
+            if cut < glow.width:
+                ImageDraw.Draw(glow).rectangle((max(0, cut), 0, glow.width, H), fill=0)
+            part = reg.crop((gx0, 0, gx1, H))
+            reg.paste(Image.composite(Image.new("RGB", part.size, T.info), part, glow), (gx0, 0))
+        ImageDraw.Draw(reg).rounded_rectangle((-x0, y0, W - 1 - x0, y0 + th - 1), th // 2, fill=T.track)
+        # blue -> cyan fill
+        mask = Image.new("L", (RW, H), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((la, y0, lb - 1, y0 + th - 1), th // 2, fill=255)
+        n = max(1, int(lb - la))
+        grad = Image.linear_gradient("L").rotate(90, expand=True).resize((n, 1))
+        lut = [blend(T.accent, T.info, i / 255) for i in range(256)]
+        row = Image.merge("RGB", tuple(grad.point([int(c[1 + 2 * ch:3 + 2 * ch], 16) for c in lut])
+                                       for ch in range(3)))
+        fill = Image.new("RGB", (RW, H), T.accent)
+        fill.paste(row.resize((n, H)), (int(la), 0))
+        reg = Image.composite(fill, reg, mask)
+        big = big_track.copy()
+        big.paste(reg, (x0, 0))
+        small = small_track.copy()
+        small.paste(reg.resize((RW // k, h), Image.LANCZOS), (x0 // k, 0))
+        return big, small, (x0, mask)
+
     def _render(self, w: int, fill_to: float, seg: Optional[tuple[float, float]] = None):
         """Draw the whole bar as one smooth image (track, gradient fill, glow, sheen)."""
         h = self.winfo_height()
@@ -1619,47 +1684,36 @@ class ProgressLine(tk.Canvas):
                 self.create_line(max(self.th, a), y, max(self.th, b), y, fill=T.accent, width=self.th,
                                  capstyle="round")
             return
-        k = 2
-        W, H, th = w * k, h * k, self.th * k
-        img = Image.new("RGB", (W, H), self.bgc)
-        y0 = (H - th) // 2
-        d = ImageDraw.Draw(img)
-        d.rounded_rectangle((0, y0, W - 1, y0 + th - 1), th // 2, fill=T.track)
         a, b = (seg if seg else (0, fill_to))
-        a, b = a * k, b * k
-        if b - a >= th * 0.6:
-            # glow under the tip
+        key = (w, h, int(a), int(b), self.bgc)
+        if self._fill_key != key:
+            self._fill_key, self._fill = key, self._filled(w, h, a, b)
+        big, out, masked = self._fill
+        if self.active and not seg and masked:
+            # the moving sheen: only the little stretch it covers is redrawn
             from PIL import ImageFilter
 
-            # a soft halo behind the end of the fill only: it never spills over the empty track
-            glow = Image.new("L", (W, H), 0)
-            gx = b - th * 1.2
-            ImageDraw.Draw(glow).ellipse((gx - th * 2.2, y0 - th * 0.7, gx + th * 1.0, y0 + th * 1.7), fill=70)
-            glow = glow.filter(ImageFilter.GaussianBlur(th * 0.8))
-            keep = Image.new("L", (W, H), 0)
-            ImageDraw.Draw(keep).rectangle((0, 0, int(b - th * 0.2), H), fill=255)
-            glow = ImageChops_multiply(glow, keep)
-            img = Image.composite(Image.new("RGB", (W, H), T.info), img, glow)
-            d = ImageDraw.Draw(img)
-            d.rounded_rectangle((0, y0, W - 1, y0 + th - 1), th // 2, fill=T.track)
-            # blue -> cyan fill
-            mask = Image.new("L", (W, H), 0)
-            ImageDraw.Draw(mask).rounded_rectangle((a, y0, b - 1, y0 + th - 1), th // 2, fill=255)
-            grad = Image.linear_gradient("L").rotate(90, expand=True).resize((max(1, int(b - a)), 1))
-            lut = [blend(T.accent, T.info, i / 255) for i in range(256)]
-            row = Image.merge("RGB", tuple(grad.point([int(c[1 + 2 * ch:3 + 2 * ch], 16) for c in lut])
-                                           for ch in range(3)))
-            fill = Image.new("RGB", (W, H), T.accent)
-            fill.paste(row.resize((max(1, int(b - a)), H)), (int(a), 0))
-            img = Image.composite(fill, img, mask)
-            if self.active and not seg:  # moving sheen
-                sx = a + (b - a + th * 6) * self.phase - th * 3
-                sheen = Image.new("L", (W, H), 0)
-                ImageDraw.Draw(sheen).ellipse((sx - th * 3, y0 - th, sx + th * 3, y0 + th * 2), fill=120)
-                sheen = ImageChops_multiply(sheen.filter(ImageFilter.GaussianBlur(th)), mask)
-                img = Image.composite(Image.new("RGB", (W, H), "#ffffff"), img, sheen)
-        self._img = ImageTk.PhotoImage(img.resize((w, h), Image.LANCZOS))
-        self.create_image(0, 0, image=self._img, anchor="nw")
+            k, H, th = self.K, h * self.K, self.th * self.K
+            mx0, mask = masked
+            y0 = (H - th) // 2
+            sx = a * k + ((b - a) * k + th * 6) * self.phase - th * 3
+            x0 = max(mx0, int(sx - th * 7)) // k * k
+            x1 = min(mx0 + mask.width, -(-int(sx + th * 7) // k) * k)
+            if x1 - x0 >= k * 2:
+                sheen = Image.new("L", (x1 - x0, H), 0)
+                ImageDraw.Draw(sheen).ellipse((sx - x0 - th * 3, y0 - th, sx - x0 + th * 3, y0 + th * 2), fill=120)
+                sheen = ImageChops_multiply(sheen.filter(ImageFilter.GaussianBlur(th)),
+                                            mask.crop((x0 - mx0, 0, x1 - mx0, H)))
+                part = big.crop((x0, 0, x1, H))
+                part = Image.composite(Image.new("RGB", part.size, "#ffffff"), part, sheen)
+                out = out.copy()
+                out.paste(part.resize(((x1 - x0) // k, h), Image.LANCZOS), (x0 // k, 0))
+        img = self._img
+        if img is not None and img.width() == w and img.height() == h:
+            img.paste(out)  # reuse the Tk image: no new image every frame
+        else:
+            self._img = img = ImageTk.PhotoImage(out)
+        self.create_image(0, 0, image=img, anchor="nw")
 
     def redraw(self):
         self.delete("all")
