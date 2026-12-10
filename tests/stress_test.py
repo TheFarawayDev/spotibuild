@@ -19,6 +19,11 @@ ROOT = HERE.parent
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles: don't trip over ✓ / ✖
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     exe = sys.argv[1] if len(sys.argv) > 1 else None
     work = Path(tempfile.mkdtemp(prefix="mds-stress-"))
     demo = work / "drive"

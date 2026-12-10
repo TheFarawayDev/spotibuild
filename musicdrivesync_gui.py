@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from datetime import datetime, timedelta, timezone
@@ -302,8 +303,13 @@ class WindowChrome:
         self.app, self.root = app, app.root
         self.user32 = ctypes.windll.user32
         self.maximized = False
+        self.fullscreen = False
         self.normal_geometry = ""
+        self.full_geometry = ""
         self.hwnd = 0
+        self._taking_over = False
+        self._pending_geometry = ""
+        self._geometry_job = None
         self.root.overrideredirect(True)
 
     # -- building --
@@ -381,6 +387,7 @@ class WindowChrome:
             self.root.withdraw()                      # re-show so the taskbar picks up the change
             self.root.after(10, self.root.deiconify)
             self.root.bind("<Map>", self._on_map, add="+")
+            self.root.bind("<Configure>", self._on_configure, add="+")
         except Exception as exc:
             self.app.log(f"! Custom title bar unavailable ({exc}); using the standard one.", "faint")
 
@@ -415,6 +422,32 @@ class WindowChrome:
         if e.widget is self.root:
             self.root.after(20, self.ensure_taskbar)
 
+    def _on_configure(self, e) -> None:
+        """Windows itself maximised the window (Win+Up, the taskbar's menu, snapping):
+        a borderless window would then cover the taskbar and get out of step with the
+        title bar's button. Undo that and maximise the app's own way instead."""
+        if e.widget is not self.root or self._taking_over:
+            return
+        try:
+            zoomed = self.root.state() == "zoomed"
+        except tk.TclError:
+            return
+        if zoomed:
+            self._taking_over = True
+            self.root.after_idle(self._take_over_maximize)
+
+    def _take_over_maximize(self) -> None:
+        try:
+            if self.root.state() == "zoomed":
+                self.user32.ShowWindow(self.hwnd or self.user32.GetParent(self.root.winfo_id()), 9)  # SW_RESTORE
+                self.root.update_idletasks()
+                if not self.maximized and not self.fullscreen:
+                    self.toggle_maximize()
+        except (tk.TclError, OSError):
+            pass
+        finally:
+            self._taking_over = False
+
     def make_grips(self) -> None:
         e = px(self.EDGE)
         spec = {"w": dict(x=0, y=0, width=e, relheight=1, cursor="size_we"),
@@ -437,7 +470,7 @@ class WindowChrome:
 
     def raise_grips(self) -> None:
         for g in self.grips:
-            if self.maximized:
+            if self.maximized or self.fullscreen:
                 g.lower()
             else:
                 g.tk.call("raise", g._w)
@@ -454,15 +487,31 @@ class WindowChrome:
         self.move = (e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y())
 
     def do_move(self, e) -> None:
-        if getattr(self, "move", None) and not self.maximized:
-            self.root.geometry(f"+{e.x_root - self.move[0]}+{e.y_root - self.move[1]}")
+        if getattr(self, "move", None) and not self.maximized and not self.fullscreen:
+            self.set_geometry(f"+{e.x_root - self.move[0]}+{e.y_root - self.move[1]}")
+
+    def set_geometry(self, geometry: str) -> None:
+        """The mouse reports far more often than the window can re-lay itself out:
+        apply only the latest position/size, once the app is free, so dragging never lags behind."""
+        self._pending_geometry = geometry
+        if self._geometry_job is None:
+            self._geometry_job = self.root.after_idle(self._apply_geometry)
+
+    def _apply_geometry(self) -> None:
+        self._geometry_job = None
+        geometry, self._pending_geometry = self._pending_geometry, ""
+        if geometry:
+            try:
+                self.root.geometry(geometry)
+            except tk.TclError:
+                pass
 
     def start_resize(self, e, edges: str) -> None:
         r = self.root
         self.resize = (edges, e.x_root, e.y_root, r.winfo_x(), r.winfo_y(), r.winfo_width(), r.winfo_height())
 
     def do_resize(self, e) -> None:
-        if self.maximized or not getattr(self, "resize", None):
+        if self.maximized or self.fullscreen or not getattr(self, "resize", None):
             return
         edges, x0, y0, x, y, w, h = self.resize
         dx, dy = e.x_root - x0, e.y_root - y0
@@ -477,10 +526,11 @@ class WindowChrome:
         if "n" in edges:
             nh = max(min_h, h - dy)
             y, h = y + (h - nh), nh
-        self.root.geometry(f"{w}x{h}+{x}+{y}")
+        self.set_geometry(f"{w}x{h}+{x}+{y}")
 
     # -- buttons --
-    def monitor_work_area(self) -> tuple[int, int, int, int]:
+    def monitor_work_area(self, whole: bool = False) -> tuple[int, int, int, int]:
+        """The usable part of the screen the window is on (whole=True: the entire screen)."""
         try:
             import ctypes
             from ctypes import wintypes
@@ -493,13 +543,48 @@ class WindowChrome:
             info = MONITORINFO()
             info.cbSize = ctypes.sizeof(MONITORINFO)
             if self.user32.GetMonitorInfoW(mon, ctypes.byref(info)):
-                r = info.rcWork
+                r = info.rcMonitor if whole else info.rcWork
                 return r.left, r.top, r.right - r.left, r.bottom - r.top
         except Exception:
             pass
+        if whole:
+            return 0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         return work_area(self.root)
 
+    def set_fullscreen(self, on: bool) -> None:
+        """Fill the whole screen, taskbar and title bar hidden (F11). Tk's own
+        fullscreen refuses borderless windows, so the window is sized by hand."""
+        if on == self.fullscreen:
+            return
+        if on:
+            self.full_geometry = self.normal_geometry if self.maximized else self.root.geometry()
+            x, y, w, h = self.monitor_work_area(whole=True)
+            self.fullscreen = True
+            self.bar.grid_remove()
+            self.root.geometry(f"{w}x{h}+{x}+{y}")
+            try:
+                self.root.attributes("-topmost", True)
+            except tk.TclError:
+                pass
+        else:
+            self.fullscreen = False
+            try:
+                self.root.attributes("-topmost", False)
+            except tk.TclError:
+                pass
+            self.bar.grid()
+            if self.maximized:
+                x, y, w, h = self.monitor_work_area()
+                self.normal_geometry = self.full_geometry or self.normal_geometry
+                self.root.geometry(f"{w}x{h}+{x}+{y}")
+            elif self.full_geometry:
+                self.root.geometry(self.full_geometry)
+        self.raise_grips()
+
     def toggle_maximize(self) -> None:
+        if self.fullscreen:
+            self.set_fullscreen(False)
+            return
         if self.maximized:
             self.maximized = False
             self.root.geometry(self.normal_geometry)
@@ -548,6 +633,7 @@ class Covers:
         except Exception:  # Pillow present but can't talk to Tk: run without covers
             self.ok, self.placeholder = False, None
         self._mosaic_key, self._mosaic = None, (None, None)
+        self._sources: dict[tuple, tuple] = {}
 
     @property
     def enabled(self) -> bool:
@@ -605,17 +691,31 @@ class Covers:
         except OSError:
             pass
         self.images.pop(pid, None)
+        self._sources.clear()
         self._mosaic_key = None
 
     def _source(self, cfg: core.DriveConfig, playlist: core.Playlist) -> Optional[Path]:
+        """Where this playlist's cover is. Remembered for a few seconds: the header and the
+        list ask on every redraw, and looking on a slow USB drive each time adds up."""
         pid = core.parse_playlist_id(playlist.url) or playlist.folder
+        key, now = (str(cfg.root), playlist.folder, pid), time.monotonic()
+        hit = self._sources.get(key)
+        if hit and now - hit[0] < 10:
+            return hit[1]
+        found = None
         for path in (cfg.playlist_dir(playlist) / core.COVER_NAMES[0], self.dir / f"{pid}.jpg"):
             try:
                 if path.is_file():
-                    return path
+                    found = path
+                    break
             except OSError:
                 pass
-        return None
+        self._sources[key] = (now, found)
+        return found
+
+    def forget_sources(self) -> None:
+        self._sources.clear()
+        self._mosaic_key = None
 
     def get(self, cfg: core.DriveConfig, playlist: core.Playlist, size: Optional[int] = None):
         if not self.ok:
@@ -655,7 +755,13 @@ class Covers:
         """(PhotoImage, average colour) built from up to four playlist covers."""
         if not self.ok or not cfg.playlists:
             return None, None
-        paths = [p for p in (self._source(cfg, pl) for pl in cfg.playlists) if p][:4]
+        paths = []
+        for pl in cfg.playlists:  # stop at four: no need to look at every playlist
+            path = self._source(cfg, pl)
+            if path:
+                paths.append(path)
+                if len(paths) == 4:
+                    break
         key = (str(cfg.root), tuple(str(p) for p in paths), size)
         if key == self._mosaic_key:
             return self._mosaic
@@ -3089,6 +3195,7 @@ class App:
         self.banner_h = px(self.BANNER_H) if height >= px(760) else px(172)
 
         self.queue: "queue.Queue[Callable[[], None]]" = queue.Queue()
+        self._usage_cache: dict[str, tuple] = {}
         self.fs_cache: dict[str, str] = {}
         self.avatar = Avatar(self)
         self.tools: Optional[core.Tools] = None
@@ -3157,8 +3264,8 @@ class App:
                   root.state("normal") if IS_WINDOWS else root.attributes("-zoomed", False)),
                  ("maximize (Windows, Win+Up)", lambda: show(3)),
                  ("restore (Windows)", lambda: show(9)),
-                 ("fullscreen on", lambda: root.attributes("-fullscreen", True)),
-                 ("fullscreen off", lambda: root.attributes("-fullscreen", False)),
+                 ("fullscreen on (F11)", lambda: self.toggle_fullscreen(True)),
+                 ("fullscreen off (Esc)", lambda: self.toggle_fullscreen(False)),
                  ("activity open", lambda: self.show_log(True)),
                  ("maximize with activity", lambda: self.chrome.toggle_maximize() if self.chrome else None),
                  ("restore with activity", lambda: self.chrome.toggle_maximize() if self.chrome else None),
@@ -3167,10 +3274,11 @@ class App:
                  ("double-click maximize x6", lambda: [self.chrome.toggle_maximize() or root.update()
                                                        for _ in range(6)] if self.chrome else None),
                  ("fullscreen while maximized", lambda: (self.chrome and self.chrome.toggle_maximize(),
-                                                         root.attributes("-fullscreen", True))),
-                 ("leave fullscreen", lambda: (root.attributes("-fullscreen", False),
-                                               self.chrome and self.chrome.maximized
-                                               and self.chrome.toggle_maximize())),
+                                                         self.toggle_fullscreen(True))),
+                 ("leave fullscreen", lambda: (self.toggle_fullscreen(False), self.chrome
+                                               and self.chrome.maximized and self.chrome.toggle_maximize())),
+                 ("Windows maximize, then title bar", lambda: (show(3), root.update(),
+                                                               self.chrome and self.chrome.toggle_maximize())),
                  ("rapid resizes x40", lambda: [root.geometry(f"{700 + (k * 97) % 1400}x{500 + (k * 61) % 700}")
                                                 or root.update() for k in range(40)]),
                  ("sync running, maximize", lambda: (self.sync_button(), self.chrome
@@ -3249,11 +3357,25 @@ class App:
         threading.Thread(target=runner, daemon=True).start()
 
     def on_tk_error(self, exc_type, exc, tb) -> None:
-        import traceback
+        """Any error in a button, timer or redraw: noted (Activity, errors.log), never fatal."""
+        try:
+            import traceback
 
-        text = "".join(traceback.format_exception(exc_type, exc, tb))
-        self.errors.append(text)
-        sys.stderr.write(text)
+            text = "".join(traceback.format_exception(exc_type, exc, tb))
+        except Exception:
+            text = f"{exc_type}: {exc}"
+        if len(self.errors) < 200:
+            self.errors.append(text)
+        write_error_log(text)
+        try:
+            if sys.stderr:
+                sys.stderr.write(text)
+        except Exception:
+            pass
+        now = time.monotonic()
+        if now - getattr(self, "_last_err_log", 0) < 2 and str(exc) == getattr(self, "_last_err", None):
+            return  # the same error over and over (e.g. in a timer): say it once
+        self._last_err_log, self._last_err = now, str(exc)
         try:
             self.log(f"✖ Something went wrong: {exc}", "err")
         except Exception:
@@ -3325,7 +3447,7 @@ class App:
 
         self.banner = tk.Canvas(main, height=self.banner_h, bg=T.bg, highlightthickness=0, bd=0)
         self.banner.grid(row=0, column=0, sticky="ew")
-        self.banner.bind("<Configure>", lambda e: self.draw_banner())
+        self.banner.bind("<Configure>", lambda e: self.queue_banner())
 
         actions = tk.Frame(main, bg=T.bg, padx=px(24), pady=px(14))
         actions.grid(row=1, column=0, sticky="ew")
@@ -3386,7 +3508,16 @@ class App:
         self.listhead = listhead
         listhead.bind("<Configure>", lambda e: self.fit_listhead(e.width))
         self.list_compact = None
-        self.search.var.trace_add("write", lambda *a: self.refresh_playlists())
+        self._search_text = ""
+
+        def searched(*_):
+            # the placeholder changing (e.g. on resize) is not a new search
+            text = self.search.value()
+            if text != self._search_text:
+                self._search_text = text
+                self.refresh_playlists()
+
+        self.search.var.trace_add("write", searched)
         self.btn_folder = self.btn_rename = self.btn_remove = self.btn_more
 
         table = tk.Frame(main, bg=T.bg)
@@ -3485,25 +3616,83 @@ class App:
         r.bind("<Control-n>", lambda e: self.add_playlist())
         r.bind("<Control-f>", lambda e: (self.search.focus_set(), "break")[1])
         r.bind("<F5>", lambda e: self.start_sync(None))
+        r.bind("<F11>", lambda e: self.toggle_fullscreen())
+        r.bind("<Escape>", lambda e: self.is_fullscreen() and self.toggle_fullscreen(False), add="+")
         self.update_buttons()
 
+    # ---------- fullscreen ----------
+
+    def is_fullscreen(self) -> bool:
+        if self.chrome:
+            return self.chrome.fullscreen
+        try:
+            return bool(int(self.root.attributes("-fullscreen")))
+        except (tk.TclError, ValueError):
+            return False
+
+    def toggle_fullscreen(self, on: Optional[bool] = None) -> None:
+        """F11: fill the screen; F11 or Esc again to go back."""
+        on = (not self.is_fullscreen()) if on is None else on
+        try:
+            if self.chrome:
+                self.chrome.set_fullscreen(on)
+            else:
+                self.root.attributes("-fullscreen", on)
+        except tk.TclError as exc:
+            self.log(f"! Couldn't change fullscreen: {exc}", "warn")
+
     # ---------- banner ----------
+
+    def queue_banner(self) -> None:
+        """Resizing sends a burst of size changes: redraw the header once, when they settle."""
+        if not getattr(self, "_banner_job", None):
+            self._banner_job = self.root.after_idle(self._banner_now)
+
+    def _banner_now(self) -> None:
+        self._banner_job = None
+        try:
+            self.draw_banner()
+        except tk.TclError:
+            pass
+
+    def disk_usage(self, root: Path):
+        """Free space on the drive, asked at most every 15 seconds (a sleeping USB drive
+        can take a moment to answer, and the header redraws on every resize)."""
+        key, now = str(root), time.monotonic()
+        hit = self._usage_cache.get(key)
+        if hit and now - hit[0] < 15:
+            return hit[1]
+        usage = shutil.disk_usage(root)
+        self._usage_cache[key] = (now, usage)
+        return usage
 
     def draw_banner(self) -> None:
         c, cfg = self.banner, self.cfg
         w, h = max(c.winfo_width(), 200), self.banner_h
-        c.delete("all")
+        c.delete("fg")
         art_size = h - px(66)
         k = art_size / px(150)  # vertical spacing scales with the cover size
         photo, color = (self.covers.mosaic(cfg, art_size) if cfg else (None, None))
         # cover colours are steered towards slate blue so the header always suits the theme
         top = blend(color, "#29406e", 0.45) if color else ("#1f3f7a" if cfg else "#252b36")
         self.banner_color = top
-        steps = 48
-        for i in range(steps):
-            y0, y1 = int(h * i / steps), int(h * (i + 1) / steps) + 1
-            c.create_rectangle(0, y0, w, y1, outline="", fill=blend(top, T.bg, (i / steps) ** 0.9))
-        self.main.set_corner_fill(top)
+        if getattr(self, "_banner_grad", None) != (top, h, T.bg):
+            # the gradient only changes with the colour: drawn wide once, so resizing never redraws it
+            self._banner_grad = (top, h, T.bg)
+            c.delete("grad")
+            steps = 48
+            for i in range(steps):
+                y0, y1 = int(h * i / steps), int(h * (i + 1) / steps) + 1
+                c.create_rectangle(0, y0, 20000, y1, outline="", fill=blend(top, T.bg, (i / steps) ** 0.9),
+                                   tags="grad")
+            self.main.set_corner_fill(top)
+        try:
+            self._draw_banner_content(c, cfg, w, h, art_size, k, photo, top)
+        finally:
+            c.addtag_all("fg")
+            c.dtag("grad", "fg")
+
+    def _draw_banner_content(self, c, cfg, w, h, art_size, k, photo, top) -> None:
         ax, ay = px(24), h - art_size - px(24)
         if photo:
             c.create_image(ax, ay, image=photo, anchor="nw")
@@ -3541,7 +3730,7 @@ class App:
         self.banner_meta = c.create_text(tx, ay + px(114) * k, anchor="w", fill="#e8e8e8", font=F["small_bold"],
                                          text=self.meta_text(max_w))
         try:
-            usage = shutil.disk_usage(cfg.root)
+            usage = self.disk_usage(cfg.root)
             used = (usage.total - usage.free) / usage.total if usage.total else 0
             free = f"{core.human_size(usage.free)} free of {core.human_size(usage.total)}"
             if F["small"].measure(free) + px(12) + px(90) > max_w:
@@ -3559,11 +3748,17 @@ class App:
 
     @staticmethod
     def fit(text: str, font, width: int) -> str:
+        """Shorten text with … to fit (a binary search: a handful of measurements, not one per letter)."""
         if font.measure(text) <= width:
             return text
-        while text and font.measure(text + "…") > width:
-            text = text[:-1]
-        return text + "…"
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if font.measure(text[:mid] + "…") <= width:
+                lo = mid
+            else:
+                hi = mid - 1
+        return text[:lo] + "…"
 
     def meta_text(self, max_w: Optional[int] = None) -> str:
         """The stats line under the drive name; when room is short, the least useful
@@ -4163,6 +4358,7 @@ class App:
         return self.search.value().strip().lower()
 
     def refresh_playlists(self) -> None:
+        self.covers.forget_sources()  # look again: a sync may have just saved covers
         self.tree.delete(*self.tree.get_children())
         self.hover_row = ""
         self.refresh_headings()
@@ -4275,6 +4471,7 @@ class App:
     def refresh_thumbs(self) -> None:
         if not self.cfg or not self.covers.enabled:
             return
+        self.covers.forget_sources()
         for iid in self.tree.get_children():
             index = int(iid)
             if index < len(self.cfg.playlists):
@@ -4767,11 +4964,57 @@ def _chevron_right(c, cx, cy, s, color):
                   fill=color, width=w, capstyle="round", joinstyle="round")
 
 
+def error_log_path() -> Path:
+    return core.app_settings_path().parent / "errors.log"
+
+
+def write_error_log(text: str) -> None:
+    """Keep what went wrong on disk (newest last, trimmed to the last ~200 KB), so a problem
+    can be looked into even after the app has closed. Never raises."""
+    try:
+        log = error_log_path()
+        log.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with open(log, "a", encoding="utf-8", errors="replace") as f:
+            f.write(f"--- {stamp}  {core.APP_NAME} {core.VERSION} ({sys.platform})\n{text.rstrip()}\n")
+        if log.stat().st_size > 400_000:
+            log.write_text(log.read_text(encoding="utf-8", errors="replace")[-200_000:], encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _hard_crash_log():
+    """If Tk or Python itself ever crashes, say where in errors.log (faulthandler)."""
+    try:
+        import faulthandler
+
+        log = error_log_path()
+        log.parent.mkdir(parents=True, exist_ok=True)
+        f = open(log, "a", encoding="utf-8", errors="replace")
+        faulthandler.enable(file=f, all_threads=True)
+        return f
+    except Exception:
+        return None
+
+
 def run_gui(path: Optional[str] = None, smoke_test: Optional[float] = None, setup_tools: bool = False) -> int:
     enable_dpi_awareness()
+    crash_file = _hard_crash_log()  # noqa: F841  (kept open for as long as the app runs)
     root = tk.Tk(className="SpotiBuild")
     app = App(root, path=path, smoke_test=smoke_test, setup_tools=setup_tools)
-    root.mainloop()
+    while True:
+        try:
+            root.mainloop()
+            break
+        except KeyboardInterrupt:
+            break
+        except Exception:  # never let one bad moment close the app: note it and carry on
+            app.on_tk_error(*sys.exc_info())
+            try:
+                if not root.winfo_exists():
+                    break
+            except tk.TclError:
+                break
     if app.sync_ui:
         app.sync_ui.cancel()
     return 1 if (smoke_test and app.errors) else 0
